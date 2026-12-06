@@ -1,0 +1,162 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "import", "oxc", "react"],
+  "jsPlugins": ["./tools/lint/agent-rules.js"],
+  "options": { "typeAware": true },
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error"
+  },
+  "rules": {
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/await-thenable": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/switch-exhaustiveness-check": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "typescript/restrict-template-expressions": "error",
+    "import/no-cycle": "error",
+    // JSX compiles with the automatic runtime ("jsx": "react-jsx" in tsconfig.json),
+    // so files with JSX don't need React in scope.
+    "react/react-in-jsx-scope": "off",
+    // For window.postMessage, which takes a target origin. This CLI has no
+    // windows: its postMessage calls are Workers', whose second argument is a
+    // transfer list.
+    "unicorn/require-post-message-target-origin": "off"
+  },
+  "ignorePatterns": ["dist/**", "scratch/**"],
+  "overrides": [
+    {
+      // bun-types declares its asymmetric matchers (expect.any() and friends)
+      // as `any`. test/matchers.ts returns them typed as what they match, so
+      // tests use those; returning the `any` is allowed there only.
+      "files": ["test/matchers.ts"],
+      "rules": { "typescript/no-unsafe-return": "off" }
+    },
+    {
+      // bun:test's types say `expect(p).rejects.toThrow()` returns no promise,
+      // but it does, and the await is needed: the rule only sees the types.
+      "files": ["test/**"],
+      "rules": { "typescript/await-thenable": "off", "agent/test-time-limit": "error" }
+    },
+    {
+      "files": ["src/lib/**", "src/types/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "(^|/)(commands|tui|menu)(/|$)|^\\.\\./(cli|help|index)$",
+                "message": "src/lib is the logic the CLI, the app and the menus share, so it can't import from them. Move what you need into src/lib, and have the layer call it."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/commands/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "viem",
+                "importNames": ["createPublicClient", "createWalletClient", "createClient", "http", "webSocket", "fallback", "custom"],
+                "message": "Commands don't talk to the RPC. Add a function in src/lib (connect() in src/lib/network.ts gives a client) and call it."
+              }
+            ],
+            "patterns": [
+              {
+                "regex": "(^|/)(tui|menu)(/|$)",
+                "message": "Commands can't import the app (src/tui) or the menus (src/menu). Put shared code in src/lib."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/tui/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "viem",
+                "importNames": ["createPublicClient", "createWalletClient", "createClient", "http", "webSocket", "fallback", "custom"],
+                "message": "The app doesn't talk to the RPC. Add a function in src/lib (connect() in src/lib/network.ts gives a client) and call it."
+              },
+              {
+                "name": "ink",
+                "importNames": ["useInput"],
+                "message": "Use useKeys from src/tui/keys.ts. Ink doesn't wait for an async key handler, so its failure would end the app; useKeys shows it on the problem line."
+              }
+            ],
+            "patterns": [
+              {
+                "regex": "(^|/)(commands|menu)(/|$)",
+                "message": "The app can't import the CLI commands (src/commands) or the menus (src/menu). Put shared code in src/lib."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // useKeys wraps Ink's useInput, so this file may import it.
+      "files": ["src/tui/keys.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "viem",
+                "importNames": ["createPublicClient", "createWalletClient", "createClient", "http", "webSocket", "fallback", "custom"],
+                "message": "The app doesn't talk to the RPC. Add a function in src/lib (connect() in src/lib/network.ts gives a client) and call it."
+              }
+            ],
+            "patterns": [
+              {
+                "regex": "(^|/)(commands|menu)(/|$)",
+                "message": "The app can't import the CLI commands (src/commands) or the menus (src/menu). Put shared code in src/lib."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/menu/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "viem",
+                "importNames": ["createPublicClient", "createWalletClient", "createClient", "http", "webSocket", "fallback", "custom"],
+                "message": "The menus don't talk to the RPC. Add a function in src/lib (connect() in src/lib/network.ts gives a client) and call it."
+              }
+            ],
+            "patterns": [
+              {
+                "regex": "(^|/)commands(/|$)",
+                "message": "The menus can't import the CLI commands (src/commands). Put shared code in src/lib."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

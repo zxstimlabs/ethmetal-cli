@@ -1,0 +1,36 @@
+{
+  "name": "ethmetal-cli",
+  "version": "0.1.0",
+  "description": "ETHmetal for the terminal: balances, sends, batch sends, swaps and approvals, for humans and agents",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "bin": {
+    "ethmetal": "./src/index.ts"
+  },
+  "scripts": {
+    "dev": "bun src/index.ts",
+    "typecheck": "bun --bun tsc --noEmit",
+    "lint": "bun tools/lint/oxlint.ts --type-aware --type-check",
+    "lint:fix": "bun tools/lint/oxlint.ts --type-aware --fix",
+    "test": "bun test",
+    "build": "bun scripts/build.ts",
+    "build:all": "bun scripts/build.ts --all"
+  },
+  "dependencies": {
+    "@clack/prompts": "1.9.0",
+    "incur": "0.9.0",
+    "ink": "8.0.0",
+    "react": "19.3.1",
+    "viem": "2.58.4"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "@types/react": "19.3.0",
+    "ink-testing-library": "4.0.0",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "7.0.2"
+  }
+}

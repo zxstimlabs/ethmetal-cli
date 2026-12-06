@@ -1,0 +1,225 @@
+import { Box, Text } from 'ink'
+import { useEffect, useState } from 'react'
+import { type Balance, getBalance, getNftHoldings, getTokenBalances, type NftHolding, type TokenBalance } from '../../lib/balances'
+import { withProgress } from '../../lib/progress'
+import { addCustomToken, removeCustomToken } from '../../lib/tokens'
+import { Form } from '../components/Form'
+import { moveCursor, ScrollList } from '../components/ScrollList'
+import { Busy } from '../components/Spinner'
+import { useLoad } from '../data'
+import { useKeys } from '../keys'
+import { useAppState, usePanel } from '../state'
+import { errorText, type Status, toneColor, track } from '../util'
+
+/** The view-only account: set it from an address, ENS name or contact, or clear it. */
+export function AccountPanel() {
+  const app = useAppState()
+  const { active, setHint } = usePanel()
+  const [editing, setEditing] = useState(false)
+  const [busy, setBusy] = useState<string>()
+  const [error, setError] = useState<string>()
+  const [status, setStatus] = useState<Status>()
+
+  useEffect(() => setHint(editing ? undefined : 'e set the account · x clear it'), [editing, setHint])
+
+  useKeys(
+    async (input) => {
+      if (input === 'e') return setEditing(true)
+      if (input === 'x' && app.account) {
+        await app.setAccount(null)
+        setStatus({ tone: 'ok', text: 'Cleared the account' })
+      }
+    },
+    { isActive: active && !editing },
+  )
+
+  if (editing) {
+    const submit = async (target: string) => {
+      setError(undefined)
+      try {
+        await track(setBusy, 'Setting the account…', () => app.setAccount(target))
+        setStatus({ tone: 'ok', text: 'Set the account' })
+        setEditing(false)
+      } catch (e) {
+        setError(errorText(e))
+      } finally {
+        setBusy(undefined)
+      }
+    }
+    return (
+      <Form
+        fields={[{ key: 'target', label: 'Address, ENS name or contact to act as', kind: 'text' }]}
+        onSubmit={(v) => submit(v.target ?? '')}
+        onCancel={() => setEditing(false)}
+        busy={busy}
+        error={error}
+        submitLabel="Set"
+      />
+    )
+  }
+
+  return (
+    <Box flexDirection="column" gap={1}>
+      {app.account ? (
+        <Box flexDirection="column">
+          <Text bold>{app.account.address}</Text>
+          {app.account.ensName && <Text dimColor>{app.account.ensName}</Text>}
+        </Box>
+      ) : (
+        <Text color="yellow">No account yet. Press e to set one: any address, ENS name or contact.</Text>
+      )}
+      <Text dimColor>
+        View-only, like the web app's impersonator: no key needed. Balances default to this address, and sends, swaps and revokes are built from it, unsigned, for your wallet to sign.
+      </Text>
+      {status && <Text color={toneColor[status.tone]}>{status.text}</Text>}
+    </Box>
+  )
+}
+
+type Data = { native: Balance; tokens: TokenBalance[]; nfts: NftHolding[] }
+
+/** ETH, tokens and NFTs of the account, or of an address looked up with l. */
+export function BalancesPanel() {
+  const app = useAppState()
+  const { active, setHint } = usePanel()
+  const [other, setOther] = useState<string>()
+  const [mode, setMode] = useState<'list' | 'lookup' | 'add'>('list')
+  const [tab, setTab] = useState<'tokens' | 'nfts'>('tokens')
+  const [cursor, setCursor] = useState(0)
+  const [tick, setTick] = useState(0)
+  const [status, setStatus] = useState<Status>()
+  const [busy, setBusy] = useState<string>()
+  const [progress, setProgress] = useState<string>()
+  const target = other ?? app.account?.address
+  const loaded = useLoad(
+    `${target}:${app.chain}:${tick}`,
+    async (): Promise<{ ok: true; data: Data } | { ok: false; message: string }> => {
+      if (!target) return { ok: false, message: 'No account' }
+      try {
+        const data = await withProgress(setProgress, async () => {
+          const native = await (app.lookup ?? getBalance)({ target, chain: app.chain })
+          const [tokens, nfts] = await Promise.all([
+            getTokenBalances({ owner: native.address, chain: app.chain }).catch(() => []),
+            getNftHoldings({ owner: native.address, chain: app.chain }).catch(() => []),
+          ])
+          return { native, tokens, nfts: nfts.filter((n) => n.count !== '0') }
+        })
+        return { ok: true, data }
+      } catch (e) {
+        return { ok: false, message: errorText(e) }
+      }
+    },
+    { skip: !target },
+  )
+
+  useEffect(() => setHint(mode === 'list' ? `←→ tokens/NFTs · ↑↓ scroll · r refresh · l look up an address${other ? ' · esc back to the account' : ''} · a add a token · x remove an added one` : undefined), [mode, other, setHint])
+
+  const data = loaded.data?.ok ? loaded.data.data : undefined
+  const rows = tab === 'tokens' ? (data?.tokens.length ?? 0) : (data?.nfts.length ?? 0)
+
+  useKeys(
+    (input, key) => {
+      const moved = moveCursor(input, key, cursor, rows)
+      if (moved !== undefined) return setCursor(moved)
+      if (key.leftArrow || key.rightArrow) {
+        setCursor(0)
+        return setTab((t) => (t === 'tokens' ? 'nfts' : 'tokens'))
+      }
+      if (input === 'r') return setTick((t) => t + 1)
+      if (input === 'l') return setMode('lookup')
+      if (input === 'a') return setMode('add')
+      if (key.escape && other) return setOther(undefined)
+      const token = tab === 'tokens' ? data?.tokens[cursor] : undefined
+      if (input === 'x' && token?.custom) {
+        removeCustomToken(app.chain, token.address)
+        setStatus({ tone: 'ok', text: `Removed ${token.symbol}` })
+        setTick((t) => t + 1)
+      }
+    },
+    { isActive: active && mode === 'list' },
+  )
+
+  if (mode === 'lookup') {
+    return (
+      <Form
+        fields={[{ key: 'target', label: 'Address, ENS name or contact', kind: 'text' }]}
+        onSubmit={(v) => {
+          setOther(v.target?.trim() || undefined)
+          setCursor(0)
+          setMode('list')
+        }}
+        onCancel={() => setMode('list')}
+        submitLabel="Look up"
+      />
+    )
+  }
+
+  if (mode === 'add') {
+    const add = async (address: string) => {
+      const token = await track(setBusy, 'Reading the token…', () => addCustomToken(app.chain, address)).finally(() => setBusy(undefined))
+      setStatus({ tone: 'ok', text: `Added ${token.symbol} (${token.name})` })
+      setMode('list')
+      setTick((t) => t + 1)
+    }
+    return <Form fields={[{ key: 'address', label: 'Token contract address', kind: 'text' }]} onSubmit={(v) => add(v.address ?? '')} onCancel={() => setMode('list')} busy={busy} submitLabel="Add" />
+  }
+
+  if (!target) return <Text dimColor>Set the account (Account panel, e) or press l to look up any address.</Text>
+  if (loaded.loading && !data) return <Busy message={progress ?? `Getting balances on ${app.chain}…`} />
+  if (loaded.data && !loaded.data.ok) return <Text color="red">{loaded.data.message}</Text>
+  if (!data) return <Busy message="Getting balances…" />
+
+  const { native } = data
+  return (
+    <Box flexDirection="column" gap={1}>
+      <Box flexDirection="column">
+        {other && <Text dimColor>Looking at {native.ensName ?? native.address}</Text>}
+        <Text>
+          <Text bold>
+            {native.balance} {native.symbol}
+          </Text>
+          {native.valueUsd !== null && <Text dimColor> · ${native.valueUsd}</Text>}
+          {loaded.loading && <Text dimColor> · refreshing…</Text>}
+        </Text>
+      </Box>
+      <Text>
+        <Text inverse={tab === 'tokens'}> Tokens ({data.tokens.length}) </Text> <Text inverse={tab === 'nfts'}> NFTs ({data.nfts.length}) </Text>
+      </Text>
+      {tab === 'tokens' ? (
+        <ScrollList
+          index={cursor}
+          active={active}
+          height={8}
+          empty={<Text dimColor>No listed tokens held. Press a to add one by address.</Text>}
+          items={data.tokens.map((t) => ({
+            key: t.address,
+            node: (
+              <Text>
+                <Text bold>{t.balance ?? '?'}</Text> {t.symbol}
+                {t.valueUsd !== null && <Text dimColor> · ${t.valueUsd}</Text>}
+                {t.custom && <Text color="yellow"> · added</Text>}
+              </Text>
+            ),
+          }))}
+        />
+      ) : (
+        <ScrollList
+          index={cursor}
+          active={active}
+          height={8}
+          empty={<Text dimColor>No NFTs held in the listed collections.</Text>}
+          items={data.nfts.map((n) => ({
+            key: n.address,
+            node: (
+              <Text>
+                <Text bold>{n.name}</Text> <Text dimColor>× {n.count}</Text>
+                {n.tokenIds.length > 0 && <Text dimColor> · #{n.tokenIds.join(', #')}</Text>}
+              </Text>
+            ),
+          }))}
+        />
+      )}
+      {status && <Text color={toneColor[status.tone]}>{status.text}</Text>}
+    </Box>
+  )
+}

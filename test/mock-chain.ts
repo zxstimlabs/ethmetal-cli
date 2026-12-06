@@ -1,0 +1,358 @@
+import { z } from 'incur'
+import {
+  type Address,
+  decodeFunctionData,
+  encodeAbiParameters,
+  encodeFunctionResult,
+  erc20Abi,
+  erc721Abi,
+  getAddress,
+  type Hex,
+  keccak256,
+  multicall3Abi,
+  parseAbi,
+  parseGwei,
+  toHex,
+} from 'viem'
+import { BatchDistributorAbi } from '../src/lib/abis/batch-distributor-abi'
+import { ZQUOTER_ABI } from '../src/lib/abis/zquoter-abi'
+import { BATCH_DISTRIBUTOR } from '../src/lib/batch'
+import { ZQUOTER, ZROUTER } from '../src/lib/swap'
+
+// A tiny in-memory chain behind a JSON-RPC server: enough for viem to read
+// balances, estimate fees and gas, and call contracts (directly and through
+// Multicall3): ERC-20 tokens, ERC-721 collections, the BatchDistributor and
+// zQuoter. Gas estimates simulate the call against a copy of the state, so a
+// transaction that would fail fails here too. Nothing is ever sent: ethmetal
+// only builds transactions. Tests never touch the network.
+
+const MULTICALL3 = '0xca11bde05977b3631167028862be2a173976ca11'
+const enumerableAbi = parseAbi(['function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)'])
+
+export type MockToken = { name: string; symbol: string; decimals: number; balances: Record<string, bigint>; allowances?: Record<string, bigint> }
+export type MockNft = { name: string; symbol: string; owners: Record<string, string>; enumerable?: boolean; approvedForAll?: string[] }
+/** What zQuoter answers: the output for any swap, and the AMM it says it went through. */
+export type MockQuote = { amountOut: bigint; source?: number; twoHop?: boolean }
+
+const lower = (a: string) => a.toLowerCase()
+const hex = z.templateLiteral(['0x', z.string()])
+const RpcRequest = z.object({ id: z.number(), method: z.string(), params: z.array(z.unknown()).optional() })
+const CallRequest = z.object({ to: z.string().nullish(), from: z.string().nullish(), data: hex.nullish(), input: hex.nullish(), value: hex.nullish() })
+
+/** A JSON-RPC error, as the mock throws it. */
+class RpcFailure extends Error {
+  constructor(
+    readonly code: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+const revert = (reason: string) => new RpcFailure(3, `execution reverted: ${reason}`)
+
+export function mockChain({
+  chainId = 1,
+  balances = {},
+  tokens = {},
+  nfts = {},
+  distributor = true,
+  distributorFee = 1_000_000_000_000_000n,
+  quote,
+}: {
+  chainId?: number
+  balances?: Record<string, bigint>
+  tokens?: Record<string, MockToken>
+  nfts?: Record<string, MockNft>
+  /** Whether the BatchDistributor is deployed. */
+  distributor?: boolean
+  distributorFee?: bigint
+  /** zQuoter's answer; without one, zQuoter isn't deployed. */
+  quote?: MockQuote
+} = {}) {
+  type State = {
+    eth: Map<string, bigint>
+    tokens: Map<string, { meta: MockToken; balances: Map<string, bigint>; allowances: Map<string, bigint> }>
+    nfts: Map<string, { meta: MockNft; owners: Map<string, string>; approved: Set<string> }>
+  }
+  const state: State = {
+    eth: new Map(Object.entries(balances).map(([a, v]) => [lower(a), v])),
+    tokens: new Map(
+      Object.entries(tokens).map(([a, t]) => [
+        lower(a),
+        {
+          meta: t,
+          balances: new Map(Object.entries(t.balances).map(([o, v]) => [lower(o), v])),
+          allowances: new Map(Object.entries(t.allowances ?? {}).map(([k, v]) => [lower(k), v])),
+        },
+      ]),
+    ),
+    nfts: new Map(
+      Object.entries(nfts).map(([a, n]) => [
+        lower(a),
+        { meta: n, owners: new Map(Object.entries(n.owners).map(([id, o]) => [id, lower(o)])), approved: new Set((n.approvedForAll ?? []).map(lower)) },
+      ]),
+    ),
+  }
+  const baseFee = parseGwei('10')
+  const block = 100n
+  /** Every request's method, in order, for tests that check what was asked. */
+  const calls: string[] = []
+
+  function copy(): State {
+    return {
+      eth: new Map(state.eth),
+      tokens: new Map([...state.tokens].map(([a, t]) => [a, { meta: t.meta, balances: new Map(t.balances), allowances: new Map(t.allowances) }])),
+      nfts: new Map([...state.nfts].map(([a, n]) => [a, { meta: n.meta, owners: new Map(n.owners), approved: new Set(n.approved) }])),
+    }
+  }
+
+  const isContract = (address: string) => {
+    const a = lower(address)
+    return state.tokens.has(a) || state.nfts.has(a) || a === MULTICALL3 || (distributor && a === lower(BATCH_DISTRIBUTOR)) || (quote !== undefined && (a === lower(ZQUOTER) || a === lower(ZROUTER)))
+  }
+
+  function pay(s: State, from: string, to: string, value: bigint) {
+    const have = s.eth.get(lower(from)) ?? 0n
+    if (value > have) throw new RpcFailure(-32000, 'insufficient funds for gas * price + value')
+    s.eth.set(lower(from), have - value)
+    s.eth.set(lower(to), (s.eth.get(lower(to)) ?? 0n) + value)
+  }
+
+  function transferToken(s: State, token: string, spender: string, from: string, to: string, amount: bigint) {
+    const t = s.tokens.get(lower(token))
+    if (!t) throw revert('not a token')
+    if (lower(spender) !== lower(from)) {
+      const key = `${lower(from)}:${lower(spender)}`
+      const allowed = t.allowances.get(key) ?? 0n
+      if (allowed < amount) throw revert('ERC20: insufficient allowance')
+      t.allowances.set(key, allowed - amount)
+    }
+    const held = t.balances.get(lower(from)) ?? 0n
+    if (held < amount) throw revert('ERC20: transfer amount exceeds balance')
+    t.balances.set(lower(from), held - amount)
+    t.balances.set(lower(to), (t.balances.get(lower(to)) ?? 0n) + amount)
+  }
+
+  function transferNft(s: State, collection: string, operator: string, from: string, to: string, id: bigint) {
+    const n = s.nfts.get(lower(collection))
+    if (!n) throw revert('not a collection')
+    if (n.owners.get(String(id)) !== lower(from)) throw revert('ERC721: transfer from incorrect owner')
+    if (lower(operator) !== lower(from) && !n.approved.has(`${lower(from)}:${lower(operator)}`)) throw revert('ERC721: caller is not token owner or approved')
+    n.owners.set(String(id), lower(to))
+  }
+
+  /** Runs a call against `s`, changing it. Throws an RpcFailure to revert. */
+  function call(s: State, to: string, data: Hex, from: string, value: bigint): Hex {
+    const target = lower(to)
+    if (value > 0n) pay(s, from, to, value)
+    if (data === '0x' || !isContract(to)) return '0x'
+
+    if (target === MULTICALL3) {
+      const { args } = decodeFunctionData({ abi: multicall3Abi, data })
+      const [list] = args
+      if (!Array.isArray(list)) throw revert('multicall3: only aggregate3')
+      const results = z.array(z.object({ target: z.string(), callData: hex })).parse(list).map((c) => {
+        try {
+          return { success: true, returnData: call(s, c.target, c.callData, MULTICALL3, 0n) }
+        } catch {
+          return { success: false, returnData: '0x' as const }
+        }
+      })
+      return encodeFunctionResult({ abi: multicall3Abi, functionName: 'aggregate3', result: results })
+    }
+
+    const token = s.tokens.get(target)
+    if (token) {
+      const decoded = decodeFunctionData({ abi: erc20Abi, data })
+      switch (decoded.functionName) {
+        case 'balanceOf':
+          return encodeFunctionResult({ abi: erc20Abi, functionName: 'balanceOf', result: token.balances.get(lower(decoded.args[0])) ?? 0n })
+        case 'allowance':
+          return encodeFunctionResult({ abi: erc20Abi, functionName: 'allowance', result: token.allowances.get(`${lower(decoded.args[0])}:${lower(decoded.args[1])}`) ?? 0n })
+        case 'name':
+          return encodeFunctionResult({ abi: erc20Abi, functionName: 'name', result: token.meta.name })
+        case 'symbol':
+          return encodeFunctionResult({ abi: erc20Abi, functionName: 'symbol', result: token.meta.symbol })
+        case 'decimals':
+          return encodeFunctionResult({ abi: erc20Abi, functionName: 'decimals', result: token.meta.decimals })
+        case 'approve':
+          token.allowances.set(`${lower(from)}:${lower(decoded.args[0])}`, decoded.args[1])
+          return encodeFunctionResult({ abi: erc20Abi, functionName: 'approve', result: true })
+        case 'transfer':
+          transferToken(s, target, from, from, decoded.args[0], decoded.args[1])
+          return encodeFunctionResult({ abi: erc20Abi, functionName: 'transfer', result: true })
+        case 'transferFrom':
+          transferToken(s, target, from, decoded.args[0], decoded.args[1], decoded.args[2])
+          return encodeFunctionResult({ abi: erc20Abi, functionName: 'transferFrom', result: true })
+        case 'totalSupply':
+          throw revert(`mock token: ${decoded.functionName}`)
+      }
+    }
+
+    const nft = s.nfts.get(target)
+    if (nft) {
+      if (data.startsWith('0x2f745c59')) {
+        // tokenOfOwnerByIndex
+        if (nft.meta.enumerable === false) throw revert('not enumerable')
+        const { args } = decodeFunctionData({ abi: enumerableAbi, data })
+        const ids = [...nft.owners].filter(([, o]) => o === lower(args[0])).map(([id]) => BigInt(id))
+        const id = ids[Number(args[1])]
+        if (id === undefined) throw revert('index out of range')
+        return encodeFunctionResult({ abi: enumerableAbi, functionName: 'tokenOfOwnerByIndex', result: id })
+      }
+      const decoded = decodeFunctionData({ abi: erc721Abi, data })
+      switch (decoded.functionName) {
+        case 'balanceOf':
+          return encodeFunctionResult({ abi: erc721Abi, functionName: 'balanceOf', result: BigInt([...nft.owners.values()].filter((o) => o === lower(decoded.args[0])).length) })
+        case 'ownerOf': {
+          const owner = nft.owners.get(String(decoded.args[0]))
+          if (!owner) throw revert('ERC721: invalid token ID')
+          return encodeFunctionResult({ abi: erc721Abi, functionName: 'ownerOf', result: getAddress(owner) })
+        }
+        case 'isApprovedForAll':
+          return encodeFunctionResult({ abi: erc721Abi, functionName: 'isApprovedForAll', result: nft.approved.has(`${lower(decoded.args[0])}:${lower(decoded.args[1])}`) })
+        case 'setApprovalForAll': {
+          const key = `${lower(from)}:${lower(decoded.args[0])}`
+          if (decoded.args[1]) nft.approved.add(key)
+          else nft.approved.delete(key)
+          return '0x'
+        }
+        case 'name':
+          return encodeFunctionResult({ abi: erc721Abi, functionName: 'name', result: nft.meta.name })
+        case 'symbol':
+          return encodeFunctionResult({ abi: erc721Abi, functionName: 'symbol', result: nft.meta.symbol })
+        case 'safeTransferFrom':
+        case 'transferFrom':
+          transferNft(s, target, from, decoded.args[0], decoded.args[1], decoded.args[2])
+          return '0x'
+        case 'approve':
+        case 'getApproved':
+        case 'tokenByIndex':
+        case 'tokenURI':
+        case 'totalSupply':
+          throw revert(`mock nft: ${decoded.functionName}`)
+      }
+    }
+
+    if (distributor && target === lower(BATCH_DISTRIBUTOR)) {
+      const decoded = decodeFunctionData({ abi: BatchDistributorAbi, data })
+      if (decoded.functionName === 'fee') return encodeFunctionResult({ abi: BatchDistributorAbi, functionName: 'fee', result: distributorFee })
+      const fee = distributorFee
+      if (decoded.functionName === 'distributeEther') {
+        const [batch] = decoded.args
+        const total = batch.txns.reduce((sum, t) => sum + t.amount, 0n)
+        if (value < total + fee) throw revert('InsufficientFee')
+        for (const t of batch.txns) pay(s, BATCH_DISTRIBUTOR, t.recipient, t.amount)
+        return '0x'
+      }
+      if (value < fee) throw revert('InsufficientFee')
+      if (decoded.functionName === 'distributeToken') {
+        const [tokenAddress, batch] = decoded.args
+        for (const t of batch.txns) transferToken(s, tokenAddress, BATCH_DISTRIBUTOR, from, t.recipient, t.amount)
+        return '0x'
+      }
+      if (decoded.functionName === 'distributeNft') {
+        const [collection, batch] = decoded.args
+        for (const t of batch.txns) transferNft(s, collection, BATCH_DISTRIBUTOR, from, t.recipient, t.amount)
+        return '0x'
+      }
+      throw revert(`mock distributor: ${decoded.functionName}`)
+    }
+
+    if (quote && target === lower(ZQUOTER)) {
+      const decoded = decodeFunctionData({ abi: ZQUOTER_ABI, data })
+      if (decoded.functionName !== 'buildBestSwapViaETHMulticall') throw revert(`mock zQuoter: ${decoded.functionName}`)
+      const tokenIn = decoded.args[3]
+      const amountIn = decoded.args[5]
+      const best = { source: quote.source ?? 3, feeBps: 30n, amountIn, amountOut: quote.amountOut }
+      const none = { source: 0, feeBps: 0n, amountIn: 0n, amountOut: 0n }
+      const [a, b] = quote.twoHop ? [none, best] : [best, none]
+      // The calldata names the swap, so tests can tell routes apart.
+      const multicall = encodeAbiParameters([{ type: 'string' }, { type: 'uint256' }], ['zfi-swap', amountIn])
+      const msgValue = lower(tokenIn) === '0x0000000000000000000000000000000000000000' ? amountIn : 0n
+      return encodeFunctionResult({ abi: ZQUOTER_ABI, functionName: 'buildBestSwapViaETHMulticall', result: [a, b, [], multicall, msgValue] })
+    }
+    if (quote && target === lower(ZROUTER)) return '0x'
+    throw revert('no contract here')
+  }
+
+  const blockJson = () => ({
+    number: toHex(block),
+    hash: keccak256(toHex(block)),
+    parentHash: keccak256(toHex(block - 1n)),
+    timestamp: toHex(1_700_000_000n + block),
+    baseFeePerGas: toHex(baseFee),
+    gasLimit: toHex(30_000_000n),
+    gasUsed: '0x0',
+    miner: MULTICALL3,
+    difficulty: '0x0',
+    extraData: '0x',
+    logsBloom: `0x${'0'.repeat(512)}`,
+    nonce: '0x0000000000000000',
+    sha3Uncles: keccak256('0x'),
+    size: '0x0',
+    stateRoot: keccak256('0x01'),
+    transactionsRoot: keccak256('0x02'),
+    receiptsRoot: keccak256('0x03'),
+    transactions: [],
+    uncles: [],
+  })
+
+  function reply(method: string, params: unknown[]): unknown {
+    switch (method) {
+      case 'eth_chainId':
+        return toHex(chainId)
+      case 'eth_blockNumber':
+        return toHex(block)
+      case 'eth_getBlockByNumber':
+        return blockJson()
+      case 'eth_getBalance':
+        return toHex(state.eth.get(lower(z.string().parse(params[0]))) ?? 0n)
+      case 'eth_getTransactionCount':
+        return toHex(7)
+      case 'eth_maxPriorityFeePerGas':
+        return toHex(parseGwei('1'))
+      case 'eth_gasPrice':
+        return toHex(baseFee)
+      case 'eth_getCode':
+        return isContract(z.string().parse(params[0])) ? '0x6080604052' : '0x'
+      case 'eth_call':
+      case 'eth_estimateGas': {
+        const tx = CallRequest.parse(params[0])
+        const data = tx.data ?? tx.input ?? '0x'
+        const from = tx.from ?? '0x0000000000000000000000000000000000000000'
+        const scratch = copy()
+        const result = call(scratch, tx.to ?? '', data, from, tx.value ? BigInt(tx.value) : 0n)
+        return method === 'eth_call' ? result : toHex(data === '0x' ? 21_000 : 60_000)
+      }
+      default:
+        throw new RpcFailure(-32601, `method ${method} not mocked`)
+    }
+  }
+
+  function answer({ id, method, params }: z.infer<typeof RpcRequest>) {
+    calls.push(method)
+    try {
+      return { jsonrpc: '2.0', id, result: reply(method, params ?? []) }
+    } catch (error) {
+      if (error instanceof RpcFailure) return { jsonrpc: '2.0', id, error: { code: error.code, message: error.message } }
+      return { jsonrpc: '2.0', id, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } }
+    }
+  }
+
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const body: unknown = await req.json()
+      return Response.json(Array.isArray(body) ? body.map((r) => answer(RpcRequest.parse(r))) : answer(RpcRequest.parse(body)))
+    },
+  })
+
+  return {
+    url: server.url.href,
+    calls,
+    /** A token balance now, for checking that nothing changed. */
+    tokenBalance: (token: Address, owner: Address) => state.tokens.get(lower(token))?.balances.get(lower(owner)) ?? 0n,
+    stop: () => server.stop(true),
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.bun-build
+.env*
+.DS_Store
+# One-off scripts (they run here so @/ imports resolve)
+scratch/
