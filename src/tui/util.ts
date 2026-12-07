@@ -13,7 +13,8 @@ export function track<T>(setBusy: (message: string) => void, first: string, fn: 
 export function errorText(error: unknown): string {
   if (error instanceof Error) {
     const hint = 'hint' in error && typeof error.hint === 'string' ? error.hint : undefined
-    return hint ? `${error.message}. ${hint}` : error.message
+    // Some messages (viem's) end in a full stop already.
+    return hint ? `${error.message}${/[.!?]$/.test(error.message) ? '' : '.'} ${hint}` : error.message
   }
   return String(error)
 }

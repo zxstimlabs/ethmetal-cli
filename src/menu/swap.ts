@@ -1,3 +1,4 @@
+import { chains } from '../lib/chains'
 import { buildSwap, getSwapQuote, slippageToBps } from '../lib/swap'
 import { NATIVE_ADDRESS } from '../lib/tokens'
 import { quoteLines } from './format'
@@ -22,7 +23,8 @@ function checkSlippage(text: string): string | undefined {
  */
 export async function swapMenu(state: MenuState): Promise<void> {
   const from = await needAccount(state)
-  const tokenIn = await ask('Sell: token symbol or address (ETH for ether)', { placeholder: 'ETH' })
+  const native = chains[state.chain].nativeCurrency.symbol
+  const tokenIn = await ask(`Sell: token symbol or address (Enter for ${native})`, { fallback: native })
   const tokenOut = await ask('Buy: token symbol or address', { placeholder: 'USDC' })
   const amount = await ask(`How much ${tokenIn.toUpperCase()} to sell`, { placeholder: '1', validate: checkAmount })
   const slippage = await ask('Slippage, in percent (blank: 0.1 between stablecoins, 0.5 with ETH or a major, else 1.0)', { optional: true, validate: checkSlippage })

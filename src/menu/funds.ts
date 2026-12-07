@@ -1,13 +1,13 @@
-import type { Address } from 'viem'
+import { type Address, isAddress } from 'viem'
 import { getBalance, getNftHoldings, getTokenBalances } from '../lib/balances'
 import { type BatchAsset, buildBatchSend, parseRecipients } from '../lib/batch'
 import { chains } from '../lib/chains'
 import { loadContacts } from '../lib/contacts'
 import { readTextInput } from '../lib/input'
 import { buildNftSend, buildSend, MESSAGE_MAX_BYTES } from '../lib/send'
-import { addCustomNft, addCustomToken, customNfts, customTokens, removeCustomNft, removeCustomToken } from '../lib/tokens'
-import { balanceLines, parseErrorLines } from './format'
-import { ask, askFile, choose, type MenuState, needAccount, p, run, yes } from './kit'
+import { addCustomNft, addCustomToken, checkAddress, customNfts, customTokens, removeCustomNft, removeCustomToken } from '../lib/tokens'
+import { balanceLines, batchLines, parseErrorLines } from './format'
+import { ask, askFile, choose, type MenuState, needAccount, p, run, search, validator, yes } from './kit'
 import { showPlan } from './plan'
 
 /** A decimal amount above zero, or why it isn't one. */
@@ -16,13 +16,17 @@ export function checkAmount(text: string): string | undefined {
   return /^\d*\.?\d+$/.test(t) && Number(t) > 0 ? undefined : 'A positive amount, like 0.5'
 }
 
-/** A recipient: a contact, or a typed address, ENS name or contact name. */
+/**
+ * A recipient: a contact, or a typed address, ENS name or contact name. A
+ * contact is passed by name (names never read as an address or an ENS name),
+ * so the plan says who it's for.
+ */
 async function pickRecipient(question = 'Send to'): Promise<string> {
   const contacts = loadContacts()
   const picked = contacts.length
-    ? await choose(question, [{ value: '', label: 'Type an address, ENS name or contact…' }, ...contacts.map((c) => ({ value: c.address, label: c.name, hint: c.address }))])
+    ? await choose(question, [{ value: '', label: 'Type an address, ENS name or contact…' }, ...contacts.map((c) => ({ value: c.name, label: c.name, hint: c.address }))])
     : ''
-  return picked || ask('Address, ENS name or contact', { placeholder: 'vitalik.eth' })
+  return picked || ask('Address, ENS name or contact')
 }
 
 export async function balancesMenu(state: MenuState): Promise<void> {
@@ -69,7 +73,7 @@ async function addedAssetsMenu(state: MenuState): Promise<void> {
     p.log.success(`Removed ${removed.name} (${removed.symbol})`)
     return
   }
-  const address = await ask('Contract address')
+  const address = await ask('Contract address', { validate: validator(checkAddress) })
   const result = await run('Reading the contract…', async () => {
     const asset = next === 'token' ? await addCustomToken(state.chain, address) : await addCustomNft(state.chain, address)
     return { name: asset.name, symbol: asset.symbol }
@@ -87,16 +91,22 @@ export async function sendMenu(state: MenuState): Promise<void> {
   ])
   if (kind === 'nft') return sendNft(state, from)
   let token: string | undefined
+  // What the amount is in: known unless a token is typed in by address.
+  let unit: string = symbol
   if (kind === 'token') {
-    const held = await run('Finding your tokens…', () => getTokenBalances({ owner: from, chain: state.chain }), (t) => `${t.length} token${t.length === 1 ? '' : 's'}`)
-    const pick = await choose('Which token?', [
-      ...held.filter((t) => t.raw !== null && t.raw !== '0').map((t) => ({ value: t.address, label: t.symbol, hint: `${t.balance ?? '?'} available` })),
-      { value: '', label: 'Another token…', hint: 'symbol or contract address' },
-    ])
-    token = pick || (await ask('Token symbol or contract address'))
+    const held = (await run('Finding your tokens…', () => getTokenBalances({ owner: from, chain: state.chain }), (t) => `${t.length} token${t.length === 1 ? '' : 's'} held`)).filter(
+      (t) => t.raw !== null && t.raw !== '0',
+    )
+    const pick = await search(
+      held.length ? 'Which token? Type to narrow the list' : 'Which token?',
+      held.map((t) => ({ value: t, label: t.symbol, hint: `${t.balance ?? '?'} available · ${t.name}` })),
+      { value: null, label: 'Another token…', hint: 'symbol or contract address' },
+    )
+    token = pick?.address ?? (await ask('Token symbol or contract address'))
+    unit = pick?.symbol ?? (isAddress(token, { strict: false }) ? '' : token.toUpperCase())
   }
   const to = await pickRecipient()
-  const amount = await ask(`Amount${kind === 'native' ? ` of ${symbol}` : ''}`, { placeholder: '0.1', validate: checkAmount })
+  const amount = await ask(unit ? `Amount of ${unit}` : 'Amount', { placeholder: '0.1', validate: checkAmount })
   const message =
     kind === 'native'
       ? await ask(`Message (optional): public on-chain, for good. Up to ${MESSAGE_MAX_BYTES} bytes`, {
@@ -121,13 +131,18 @@ async function sendNft(state: MenuState, from: Address): Promise<void> {
   await showPlan(plan)
 }
 
-/** Recipients typed one line at a time, until a blank line. */
+/**
+ * Recipients typed one line at a time, until a blank line. Each line is
+ * checked as it's typed, and again with the lines before it (an NFT sent
+ * twice), so a mistake is fixed on the spot instead of retyping every line.
+ */
 async function typedLines(isNft: boolean): Promise<string> {
   const lines: string[] = []
   for (;;) {
     const line = await ask(`Line ${lines.length + 1}: ${isNft ? 'recipient,tokenId' : 'recipient,amount'} (blank to finish)`, {
       optional: true,
       placeholder: isNft ? 'alice.eth,1234' : 'alice.eth,0.1',
+      validate: (text) => parseRecipients([...lines, text].join('\n'), isNft).errors.find((e) => e.line === lines.length + 1)?.reason,
     })
     if (!line) return lines.join('\n')
     lines.push(line)
@@ -167,5 +182,6 @@ export async function batchMenu(state: MenuState): Promise<void> {
     () => buildBatchSend({ chain: state.chain, from, text, asset, approveMax }),
     (b) => `${b.total} ${b.asset.symbol} to ${b.recipients.length} recipient${b.recipients.length === 1 ? '' : 's'}, fee ${b.fee} ${symbol}`,
   )
+  p.note(batchLines(plan, symbol).join('\n'), 'Recipients')
   await showPlan(plan)
 }

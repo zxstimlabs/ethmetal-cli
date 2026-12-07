@@ -1,13 +1,18 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { Cli, z } from 'incur'
-import { parseEther } from 'viem'
+import { maxUint256, parseEther } from 'viem'
 import cli from '../src/cli'
 import { renderHelp, SECTIONS, USAGE_COMMANDS } from '../src/help'
+import { PERMIT2 } from '../src/lib/approvals'
+import { BATCH_DISTRIBUTOR } from '../src/lib/batch'
+import { ZROUTER } from '../src/lib/swap'
 import { ALICE, BOB, runCli, SLOW_TEST_MS, USDC, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
 
 useTempHome()
 setDefaultTimeout(SLOW_TEST_MS)
+
+const BAYC = '0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D'
 
 let chain: ReturnType<typeof mockChain> | undefined
 afterEach(async () => {
@@ -68,6 +73,58 @@ describe('the CLI', () => {
     await runCli(['settings', 'api', 'http://localhost:8000'])
     const { data } = await runCli(['settings', 'show'])
     expect(data).toEqual({ account: null, chain: 'base', apiUrl: 'http://localhost:8000', ui: 'app' })
+  })
+
+  test('revokes every live approval, or only the unlimited ones', async () => {
+    chain = mockChain({
+      tokens: {
+        [USDC]: { name: 'USD Coin', symbol: 'USDC', decimals: 6, balances: {}, allowances: { [`${VITALIK}:${ZROUTER}`]: maxUint256, [`${VITALIK}:${BATCH_DISTRIBUTOR}`]: 5_000_000n } },
+      },
+      nfts: { [BAYC]: { name: 'BoredApeYachtClub', symbol: 'BAYC', owners: {}, approvedForAll: [`${VITALIK}:${PERMIT2}`] } },
+    })
+    const at = ['--from', VITALIK, '--rpc', chain.url]
+    const all = await runCli(['revoke-all', ...at], PlanOut)
+    expect(all.exit).toBe(0)
+    expect(all.data.summary).toBe('Revoke 3 approvals')
+    expect(all.data.transactions.map((t) => [t.step, t.to])).toEqual([
+      [1, BAYC],
+      [2, USDC],
+      [3, USDC],
+    ])
+    const unlimited = await runCli(['revoke-all', '--unlimited-only', ...at], PlanOut)
+    expect(unlimited.data.transactions.map((t) => t.to)).toEqual([BAYC, USDC])
+    // Nothing live: says so, with a code.
+    const none = await runCli(['revoke-all', '--from', ALICE, '--rpc', chain.url], ErrorOut)
+    expect(none.exit).toBe(1)
+    expect(none.data.code).toBe('NOT_FOUND')
+  })
+
+  test('adds tokens and collections that are not listed, and removes them', async () => {
+    const TOKEN = '0x1111111111111111111111111111111111111111'
+    const COLLECTION = '0x2222222222222222222222222222222222222222'
+    chain = mockChain({
+      tokens: { [TOKEN]: { name: 'Test Token', symbol: 'TST', decimals: 18, balances: { [VITALIK]: parseEther('3') } } },
+      nfts: { [COLLECTION]: { name: 'Test Collection', symbol: 'TSTC', owners: { '1': VITALIK } } },
+    })
+    const rpc = ['--rpc', chain.url]
+    const Token = z.looseObject({ address: z.string(), symbol: z.string() })
+    expect((await runCli(['token', 'add', TOKEN, ...rpc], Token)).data).toMatchObject({ address: TOKEN, symbol: 'TST', name: 'Test Token', decimals: 18 })
+    expect((await runCli(['token', 'add', TOKEN, ...rpc], ErrorOut)).data.code).toBe('DUPLICATE')
+    expect((await runCli(['token', 'list'], z.object({ tokens: z.array(Token) }))).data.tokens.map((t) => t.symbol)).toEqual(['TST'])
+    // An added token shows in balances, marked as added.
+    const held = await runCli(['tokens', VITALIK, ...rpc], z.looseObject({ tokens: z.array(z.looseObject({ symbol: z.string(), balance: z.string(), custom: z.boolean() })) }))
+    expect(held.data.tokens.map((t) => [t.symbol, t.balance, t.custom])).toEqual([['TST', '3', true]])
+    // An address that isn't a token, or isn't an address.
+    expect((await runCli(['token', 'add', BOB, ...rpc], ErrorOut)).data.code).toBe('NOT_FOUND')
+    expect((await runCli(['token', 'add', '0x123', ...rpc], ErrorOut)).data.code).toBe('INVALID_INPUT')
+
+    expect((await runCli(['nft', 'add', COLLECTION, ...rpc], Token)).data).toMatchObject({ address: COLLECTION, symbol: 'TSTC', standard: 'ERC721' })
+    expect((await runCli(['nft', 'list'], z.object({ collections: z.array(Token) }))).data.collections.map((c) => c.symbol)).toEqual(['TSTC'])
+
+    expect((await runCli(['token', 'remove', TOKEN], Token)).data.symbol).toBe('TST')
+    expect((await runCli(['token', 'remove', TOKEN], ErrorOut)).data.code).toBe('NOT_FOUND')
+    expect((await runCli(['nft', 'remove', COLLECTION], Token)).data.symbol).toBe('TSTC')
+    expect((await runCli(['nft', 'list'], z.object({ collections: z.array(Token) }))).data.collections).toEqual([])
   })
 
   test('fails with a code an agent can act on', async () => {

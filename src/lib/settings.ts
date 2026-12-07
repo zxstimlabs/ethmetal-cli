@@ -103,7 +103,7 @@ export async function setRpc(chain: ChainName, url: string): Promise<string> {
   }
   if (actual !== chains[chain].id) {
     const other = chainList.find((c) => c.id === actual)?.name ?? `chain ${actual}`
-    throw new AppError('CHAIN_MISMATCH', `That RPC is for ${other}, not ${chain}`, { hint: 'Pass the chain the RPC serves.' })
+    throw new AppError('CHAIN_MISMATCH', `That RPC is for ${other}, not ${chain}`, { hint: `Check the URL, or set it for ${other} instead.` })
   }
   updateSettings((s) => ({ ...s, rpcs: { ...s.rpcs, [chain]: clean } }))
   return clean

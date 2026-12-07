@@ -34,12 +34,24 @@ export type NewContact = {
   note?: string | undefined
 }
 
-export async function addContact(input: NewContact): Promise<Contact> {
-  const name = input.name.trim()
+/**
+ * Checks a new contact's name before anything else is asked or resolved: it
+ * must be there, must not read as an address or an ENS name, and must not be
+ * taken (in any case). Returns the name, trimmed.
+ */
+export function checkContactName(input: string): string {
+  const name = input.trim()
   if (!name) throw new AppError('INVALID_INPUT', 'A contact needs a name')
   if (/^0x/i.test(name) || name.includes('.')) {
     throw new AppError('INVALID_INPUT', `"${name}" would read as an address or an ENS name`, { hint: 'Pick a name without dots that does not start with 0x.' })
   }
+  const taken = loadContacts().find((c) => same(c.name, name))
+  if (taken) throw new AppError('DUPLICATE', `${taken.name} (${taken.address}) is already in the address book`)
+  return name
+}
+
+export async function addContact(input: NewContact): Promise<Contact> {
+  const name = checkContactName(input.name)
   const { address, ensName } = await resolveTarget(input.address)
   const note = [input.note?.trim(), ensName && !input.note?.includes(ensName) ? `ENS: ${ensName}` : undefined].filter(Boolean).join(' · ')
   const contact: Contact = {

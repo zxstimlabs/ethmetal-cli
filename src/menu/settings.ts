@@ -1,9 +1,9 @@
 import { clearAccount, setAccount } from '../lib/account'
 import { type ChainName, chainNames, chains } from '../lib/chains'
-import { addContact, loadContacts, removeContact, searchContacts } from '../lib/contacts'
+import { addContact, checkContactName, loadContacts, removeContact, searchContacts } from '../lib/contacts'
 import { apiUrl, type InteractiveMode, listRpcs, loadSettings, resetRpc, setApiUrl, setDefaultChain, setInteractiveMode, setRpc, validateUrl } from '../lib/settings'
 import { contactLines } from './format'
-import { ask, choose, type MenuState, p, run, yes } from './kit'
+import { ask, choose, type MenuState, p, run, validator, yes } from './kit'
 
 const checkUrl = (v: string) => validateUrl(v) ?? undefined
 
@@ -40,7 +40,8 @@ export async function contactsMenu(): Promise<void> {
     return p.note(contactLines(found).join('\n'), 'Contacts')
   }
   if (action === 'add') {
-    const name = await ask('Name', { placeholder: 'alice' })
+    // Checked first: a name that's taken is said now, not after every other answer.
+    const name = await ask('Name', { placeholder: 'alice', validate: validator(checkContactName) })
     const address = await ask('Address or ENS name (resolved now)')
     const chain = await ask('Chain id (blank: any chain)', { optional: true, validate: (v) => (!v.trim() || /^\d+$/.test(v.trim()) ? undefined : 'A numeric chain id') })
     const tags = await ask('Tags, comma-separated', { optional: true })
@@ -50,11 +51,9 @@ export async function contactsMenu(): Promise<void> {
   }
   const contacts = loadContacts()
   if (!contacts.length) return p.log.info('No contacts yet.')
-  const id = await choose(
-    'Delete which contact?',
-    contacts.map((c) => ({ value: c.id, label: c.name, hint: c.address })),
-  )
-  const removed = removeContact(id)
+  const picked = await choose('Delete which contact?', [...contacts.map((c) => ({ value: c, label: c.name, hint: c.address })), { value: null, label: 'None, back' }])
+  if (!picked || !(await yes(`Delete ${picked.name} (${picked.address})?`, false))) return
+  const removed = removeContact(picked.id)
   p.log.success(`Deleted ${removed.name}`)
 }
 

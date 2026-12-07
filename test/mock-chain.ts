@@ -58,6 +58,7 @@ export function mockChain({
   distributor = true,
   distributorFee = 1_000_000_000_000_000n,
   quote,
+  contracts = {},
 }: {
   chainId?: number
   balances?: Record<string, bigint>
@@ -68,6 +69,12 @@ export function mockChain({
   distributorFee?: bigint
   /** zQuoter's answer; without one, zQuoter isn't deployed. */
   quote?: MockQuote
+  /**
+   * Other accounts with code, by address: a contract, or an account delegated
+   * to one (code 0xef0100 and the delegate). They take plain ETH, refuse
+   * anything with data, and can't receive NFTs by safeTransferFrom.
+   */
+  contracts?: Record<string, Hex>
 } = {}) {
   type State = {
     eth: Map<string, bigint>
@@ -106,9 +113,17 @@ export function mockChain({
     }
   }
 
+  const otherCode = new Map(Object.entries(contracts).map(([a, code]) => [lower(a), code]))
   const isContract = (address: string) => {
     const a = lower(address)
-    return state.tokens.has(a) || state.nfts.has(a) || a === MULTICALL3 || (distributor && a === lower(BATCH_DISTRIBUTOR)) || (quote !== undefined && (a === lower(ZQUOTER) || a === lower(ZROUTER)))
+    return (
+      otherCode.has(a) ||
+      state.tokens.has(a) ||
+      state.nfts.has(a) ||
+      a === MULTICALL3 ||
+      (distributor && a === lower(BATCH_DISTRIBUTOR)) ||
+      (quote !== undefined && (a === lower(ZQUOTER) || a === lower(ZROUTER)))
+    )
   }
 
   function pay(s: State, from: string, to: string, value: bigint) {
@@ -146,6 +161,8 @@ export function mockChain({
     const target = lower(to)
     if (value > 0n) pay(s, from, to, value)
     if (data === '0x' || !isContract(to)) return '0x'
+    // A contract with no functions the mock knows: a revert without a reason, as a real one gives.
+    if (otherCode.has(target)) throw new RpcFailure(3, 'execution reverted')
 
     if (target === MULTICALL3) {
       const { args } = decodeFunctionData({ abi: multicall3Abi, data })
@@ -222,6 +239,10 @@ export function mockChain({
         case 'symbol':
           return encodeFunctionResult({ abi: erc721Abi, functionName: 'symbol', result: nft.meta.symbol })
         case 'safeTransferFrom':
+          // None of the mock's contracts implements onERC721Received.
+          if (isContract(decoded.args[1])) throw new RpcFailure(3, 'execution reverted')
+          transferNft(s, target, from, decoded.args[0], decoded.args[1], decoded.args[2])
+          return '0x'
         case 'transferFrom':
           transferNft(s, target, from, decoded.args[0], decoded.args[1], decoded.args[2])
           return '0x'
@@ -314,8 +335,10 @@ export function mockChain({
         return toHex(parseGwei('1'))
       case 'eth_gasPrice':
         return toHex(baseFee)
-      case 'eth_getCode':
-        return isContract(z.string().parse(params[0])) ? '0x6080604052' : '0x'
+      case 'eth_getCode': {
+        const address = z.string().parse(params[0])
+        return otherCode.get(lower(address)) ?? (isContract(address) ? '0x6080604052' : '0x')
+      }
       case 'eth_call':
       case 'eth_estimateGas': {
         const tx = CallRequest.parse(params[0])

@@ -1,10 +1,12 @@
-import * as p from '@clack/prompts'
+import { styleText } from 'node:util'
+import * as clack from '@clack/prompts'
 import type { Address } from 'viem'
 import { currentAccount, setAccount } from '../lib/account'
 import type { ChainName } from '../lib/chains'
 import { withProgress } from '../lib/progress'
 import { defaultChain } from '../lib/settings'
 import { errorText } from '../tui/util'
+import { wrapWords } from './format'
 
 // The building blocks of menu mode: prompts that go back on esc, a spinner
 // that shows the lib's progress messages, and the state every menu sees.
@@ -23,9 +25,44 @@ export class Shown extends Error {
   }
 }
 
+/** The columns clack puts before every line: the guide bar and two spaces. */
+const GUTTER = 3
+/** Room for the spinner's timer, such as " [1m 5s]", after its last line. */
+const TIMER = 8
+
+/** Text wrapped to the terminal's width, less the gutter and `reserve` more columns. */
+function fit(text: string, reserve = 0): string {
+  return wrapWords(text, Math.max(20, (process.stdout.columns || 80) - GUTTER - reserve))
+}
+
+/**
+ * clack's log, with each message wrapped to the terminal. clack writes a long
+ * line as it is, and the terminal breaks it mid-word, without the guide bar.
+ */
+const log = {
+  message: (message: string) => clack.log.message(fit(message)),
+  info: (message: string) => clack.log.info(fit(message)),
+  success: (message: string) => clack.log.success(fit(message)),
+  warn: (message: string) => clack.log.warn(fit(message)),
+  error: (message: string) => clack.log.error(fit(message)),
+}
+
+/** What the menus print, through clack: its log wrapped to the terminal, notes, and the first and last lines. */
+export const p = {
+  log,
+  note: (message: string, title?: string) => clack.note(message, title),
+  intro: (title: string) => clack.intro(title),
+  outro: (message: string) => clack.outro(message),
+}
+
+/** A spinner's last message, wrapped, with the guide bar on every line after the first: clack writes it as it is. */
+function spinnerText(text: string): string {
+  return fit(text, TIMER).split('\n').join(`\n${styleText('gray', clack.S_BAR)}  `)
+}
+
 /** A prompt's answer, or Back when it was cancelled. */
-function answer<T>(value: T | typeof p.CANCEL_SYMBOL): T {
-  if (p.isCancel(value)) throw new Back()
+function answer<T>(value: T | typeof clack.CANCEL_SYMBOL): T {
+  if (clack.isCancel(value)) throw new Back()
   return value
 }
 
@@ -38,33 +75,78 @@ function indexed<T>(options: Choice<T>[]): { value: number; label: string; hint?
 
 export async function choose<T>(message: string, options: Choice<T>[], initialValue?: T): Promise<T> {
   const initial = initialValue === undefined ? -1 : options.findIndex((o) => o.value === initialValue)
-  const index = answer(await p.select<number>({ message, options: indexed(options), ...(initial >= 0 ? { initialValue: initial } : {}), maxItems: 12 }))
+  const index = answer(await clack.select<number>({ message, options: indexed(options), ...(initial >= 0 ? { initialValue: initial } : {}), maxItems: 12 }))
   const picked = options[index]
   if (!picked) throw new Back()
   return picked.value
 }
 
-export async function ask(
-  message: string,
-  { placeholder, initial, optional = false, validate }: { placeholder?: string; initial?: string | undefined; optional?: boolean; validate?: (v: string) => string | undefined } = {},
-): Promise<string> {
-  const value = answer(
-    await p.text({
+/**
+ * Like choose, for a list too long to scroll, such as the tokens held: typing
+ * narrows it to the options whose label or hint has what was typed. `other`
+ * comes first and stays whatever is typed: the way to something not listed.
+ */
+export async function search<T>(message: string, options: Choice<T>[], other: Choice<T>): Promise<T> {
+  const all = [other, ...options]
+  const index = answer(
+    await clack.autocomplete<number>({
       message,
-      ...(placeholder ? { placeholder } : {}),
-      ...(initial ? { initialValue: initial } : {}),
-      validate: (v) => (!optional && !(v ?? '').trim() ? 'Required' : validate?.(v ?? '')),
+      options: indexed(all),
+      maxItems: 12,
+      filter: (typed, option) => option.value === 0 || `${option.label ?? ''} ${option.hint ?? ''}`.toLowerCase().includes(typed.trim().toLowerCase()),
     }),
   )
-  return value.trim()
+  const picked = all[index]
+  if (!picked) throw new Back()
+  return picked.value
+}
+
+/** A check from the lib, which throws when the value is wrong, as a prompt's validate: what's wrong, or undefined. */
+export function validator(check: (value: string) => unknown): (value: string) => string | undefined {
+  return (value) => {
+    try {
+      check(value)
+      return undefined
+    } catch (error) {
+      return errorText(error)
+    }
+  }
+}
+
+export type AskOptions = {
+  /** An example, shown dim while the answer is empty. */
+  placeholder?: string
+  /** The answer to start from, editable. */
+  initial?: string | undefined
+  /** Whether an empty answer is accepted. */
+  optional?: boolean
+  /** The answer when it's left empty, shown as the placeholder. */
+  fallback?: string
+  validate?: (value: string) => string | undefined
+}
+
+/** A typed answer, trimmed. */
+export async function ask(message: string, { placeholder, initial, optional = false, fallback, validate }: AskOptions = {}): Promise<string> {
+  const hint = placeholder ?? fallback
+  const value = answer(
+    await clack.text({
+      message,
+      ...(hint ? { placeholder: hint } : {}),
+      // So the answer shown afterwards is the fallback, not a blank.
+      ...(fallback ? { defaultValue: fallback } : {}),
+      ...(initial ? { initialValue: initial } : {}),
+      validate: (v) => (!(v ?? '').trim() ? (optional || fallback ? undefined : 'Required') : validate?.(v ?? '')),
+    }),
+  )
+  return value.trim() || (fallback ?? '')
 }
 
 export async function askFile(message: string): Promise<string> {
-  return answer(await p.path({ message }))
+  return answer(await clack.path({ message }))
 }
 
 export async function yes(message: string, initialValue = true): Promise<boolean> {
-  return answer(await p.confirm({ message, initialValue }))
+  return answer(await clack.confirm({ message, initialValue }))
 }
 
 /**
@@ -73,7 +155,7 @@ export async function yes(message: string, initialValue = true): Promise<boolean
  * `done` (or the last message), or the error, which it throws as Shown.
  */
 export async function run<T>(first: string, fn: () => Promise<T>, done?: (result: T) => string): Promise<T> {
-  const spinner = p.spinner({ indicator: 'timer' })
+  const spinner = clack.spinner({ indicator: 'timer' })
   let last = first
   spinner.start(first)
   try {
@@ -81,10 +163,10 @@ export async function run<T>(first: string, fn: () => Promise<T>, done?: (result
       last = message
       spinner.message(message)
     }, fn)
-    spinner.stop(done ? done(result) : last.replace(/…$/, ''))
+    spinner.stop(spinnerText(done ? done(result) : last.replace(/…$/, '')))
     return result
   } catch (error) {
-    spinner.error(errorText(error))
+    spinner.error(spinnerText(errorText(error)))
     throw new Shown(error)
   }
 }
@@ -112,5 +194,3 @@ export async function needAccount(state: MenuState): Promise<Address> {
   state.account = resolved.address
   return resolved.address
 }
-
-export { p }

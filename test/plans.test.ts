@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { decodeFunctionData, erc20Abi, erc721Abi, hexToString, maxUint256, parseEther, parseTransaction } from 'viem'
+import { decodeFunctionData, erc20Abi, erc721Abi, getAddress, hexToString, maxUint256, parseEther, parseTransaction } from 'viem'
 import { BatchDistributorAbi } from '../src/lib/abis/batch-distributor-abi'
 import { setAccount } from '../src/lib/account'
 import { buildRevoke, buildRevokeAll, getApprovals, KNOWN_SPENDERS, PERMIT2 } from '../src/lib/approvals'
@@ -8,7 +8,7 @@ import { BATCH_DISTRIBUTOR, buildBatchSend } from '../src/lib/batch'
 import { addContact } from '../src/lib/contacts'
 import { buildNftSend, buildSend } from '../src/lib/send'
 import { buildSwap, getSwapQuote, ZROUTER } from '../src/lib/swap'
-import { ALICE, BOB, errorCode, expectValue, SLOW_TEST_MS, USDC, useTempHome, VITALIK, WETH } from './helpers'
+import { ALICE, appError, BOB, errorCode, expectValue, SLOW_TEST_MS, USDC, useTempHome, VITALIK, WETH } from './helpers'
 import { stringContaining } from './matchers'
 import { mockChain } from './mock-chain'
 
@@ -105,6 +105,23 @@ describe('a send', () => {
     expect(decodeFunctionData({ abi: erc721Abi, data: plan.transactions[0]?.data ?? '0x' })).toEqual({ functionName: 'safeTransferFrom', args: [VITALIK, BOB, 7n] })
     expect(await errorCode(buildNftSend({ ...at, from: VITALIK, to: BOB, collection: 'BAYC', tokenId: '9' }))).toBe('NOT_OWNER')
     expect(await errorCode(buildNftSend({ ...at, from: VITALIK, to: BOB, collection: 'BAYC', tokenId: '404' }))).toBe('NOT_FOUND')
+  })
+
+  test('that the recipient would refuse says it is a contract, or delegated to one', async () => {
+    const CONTRACT = '0x5afe5afe5afe5afe5afe5afe5afe5afe5afe5afe'
+    const DELEGATED = '0x7702770277027702770277027702770277027702'
+    const at = start({ contracts: { [CONTRACT]: '0x6080604052', [DELEGATED]: `0xef0100${'11'.repeat(20)}` } })
+    // Plain ETH is taken; with a message (data), the contract refuses it.
+    expect((await buildSend({ ...at, from: VITALIK, to: CONTRACT, amount: '1' })).transactions).toHaveLength(1)
+    const message = await appError(buildSend({ ...at, from: VITALIK, to: CONTRACT, amount: '1', message: 'gm' }))
+    expect(message.code).toBe('TX_REVERTED')
+    expect(message.hint).toBe(`${getAddress(CONTRACT)} is a contract, and it refuses ETH sent with a message. Send it without a message.`)
+    // A safe NFT transfer needs the recipient to accept ERC-721s.
+    const nft = await appError(buildNftSend({ ...at, from: VITALIK, to: DELEGATED, collection: 'BAYC', tokenId: '7' }))
+    expect(nft.code).toBe('TX_REVERTED')
+    expect(nft.hint).toBe(
+      `${getAddress(DELEGATED)} is an account delegated to a contract (EIP-7702), and it refuses this NFT: a safe transfer needs it to accept ERC-721 tokens (onERC721Received).`,
+    )
   })
 })
 

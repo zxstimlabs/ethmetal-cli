@@ -1,7 +1,7 @@
 import { formatEther, formatGwei, type Hex } from 'viem'
 import type { Approval } from '../lib/approvals'
 import type { Balance, NftHolding, TokenBalance } from '../lib/balances'
-import type { ParseError } from '../lib/batch'
+import type { BatchPlan, ParseError } from '../lib/batch'
 import type { Plan } from '../lib/plan'
 import type { SwapQuote } from '../lib/swap'
 import type { Contact } from '../types/contact'
@@ -78,6 +78,47 @@ export function contactLines(contacts: Contact[]): string[] {
     const extra = [c.metadata.note, c.metadata.tags.map((t) => `#${t}`).join(' ')].filter(Boolean).join(' · ')
     return [`${c.name}${c.chain ? ` (chain ${c.chain})` : ''}`, `  ${c.address}`, ...(extra ? [`  ${extra}`] : [])]
   })
+}
+
+/**
+ * A batch's recipients, each with its address in full and what it gets, then
+ * the total and the distributor's fee: the calldata is shortened on screen, so
+ * this is where who gets what is shown.
+ */
+export function batchLines(batch: BatchPlan, nativeSymbol: string): string[] {
+  const unit = batch.asset.kind === 'erc721' ? '' : ` ${batch.asset.symbol}`
+  const what = (amount: string) => (batch.asset.kind === 'erc721' ? `${batch.asset.symbol} #${amount}` : `${amount}${unit}`)
+  // Amounts padded to the longest, so the addresses line up and an 80-column terminal still fits a name.
+  const width = Math.max(0, ...batch.recipients.map((r) => what(r.amount).length))
+  return [
+    ...batch.recipients.map((r) => `${what(r.amount).padEnd(width)} → ${r.address}${r.name ? ` (${r.name})` : ''}`),
+    '',
+    `${batch.asset.kind === 'erc721' ? `${batch.total} NFTs` : `${batch.total}${unit}`} to ${batch.recipients.length} recipient${batch.recipients.length === 1 ? '' : 's'}, plus the distributor's fee of ${batch.fee} ${nativeSymbol}`,
+  ]
+}
+
+/**
+ * Text wrapped at spaces to lines of at most `width` columns, so a long message
+ * keeps the menus' guide bar instead of running into the terminal's edge. A
+ * word longer than the width, such as an address, is never split.
+ */
+export function wrapWords(text: string, width: number): string {
+  return text
+    .split('\n')
+    .map((paragraph) => {
+      const lines: string[] = []
+      let line = ''
+      for (const word of paragraph.split(' ')) {
+        if (line && line.length + 1 + word.length > width) {
+          lines.push(line)
+          line = word
+        } else {
+          line = line ? `${line} ${word}` : word
+        }
+      }
+      return [...lines, line].join('\n')
+    })
+    .join('\n')
 }
 
 /** A batch's unreadable lines, at most `max` of them. */

@@ -3,7 +3,7 @@ import { ownerAddress, resolveAddress } from './account'
 import { parseAmount, parseTokenId } from './amounts'
 import { type ChainName, chains } from './chains'
 import { AppError } from './errors'
-import { type Client, connect, rpc } from './network'
+import { type Client, connect, type Network, rpc, type Target } from './network'
 import { type Call, type Plan, preparePlan } from './plan'
 import { report } from './progress'
 import { findNft, findToken } from './tokens'
@@ -65,9 +65,30 @@ export async function buildSend(request: SendRequest): Promise<Plan> {
     }
     summary = `Send ${request.amount} ${token.symbol} to ${recipient}`
     call = { to: token.address, value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to.address, amount] }), description: summary }
+    return preparePlan(network, from.address, summary, [call], { estimateGas: request.estimateGas ?? true })
   }
-  return preparePlan(network, from.address, summary, [call], { estimateGas: request.estimateGas ?? true })
+  const what = request.message ? `${chains[chain].nativeCurrency.symbol} sent with a message` : chains[chain].nativeCurrency.symbol
+  return preparePlan(network, from.address, summary, [call], { estimateGas: request.estimateGas ?? true }).catch((error: unknown) =>
+    explainRefusal(network, to, what, error, request.message ? 'Send it without a message.' : undefined),
+  )
 }
+
+/**
+ * A send that would revert, explained when the recipient has code: a contract,
+ * or an account delegated to one (EIP-7702), that refuses what is sent. Any
+ * other error, or a recipient without code, is thrown as it was.
+ */
+async function explainRefusal(network: Network, to: Target, what: string, error: unknown, advice?: string): Promise<never> {
+  if (!(error instanceof AppError) || error.code !== 'TX_REVERTED') throw error
+  const code = await rpc(() => network.client.getCode({ address: to.address })).catch(() => undefined)
+  if (!code || code === '0x') throw error
+  const who = to.ensName ?? to.label ?? to.address
+  const kind = code.startsWith(EIP7702_PREFIX) ? 'an account delegated to a contract (EIP-7702)' : 'a contract'
+  throw new AppError('TX_REVERTED', error.message, { hint: [`${who} is ${kind}, and it refuses ${what}.`, advice].filter(Boolean).join(' ') })
+}
+
+/** The code of an account delegated under EIP-7702 starts with this, then the delegate's address. */
+const EIP7702_PREFIX = '0xef0100'
 
 export type NftSendRequest = {
   chain: ChainName
@@ -100,7 +121,9 @@ export async function buildNftSend(request: NftSendRequest): Promise<Plan> {
     data: encodeFunctionData({ abi: erc721Abi, functionName: 'safeTransferFrom', args: [from.address, to.address, tokenId] }),
     description: summary,
   }
-  return preparePlan(network, from.address, summary, [call], { estimateGas: request.estimateGas ?? true })
+  return preparePlan(network, from.address, summary, [call], { estimateGas: request.estimateGas ?? true }).catch((error: unknown) =>
+    explainRefusal(network, to, 'this NFT: a safe transfer needs it to accept ERC-721 tokens (onERC721Received)', error),
+  )
 }
 
 /** An NFT's owner, or NOT_FOUND when the collection says it doesn't exist (the call reverts). */

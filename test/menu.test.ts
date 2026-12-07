@@ -2,10 +2,11 @@ import { describe, expect, test } from 'bun:test'
 import { getAddress, parseEther, parseGwei } from 'viem'
 import type { Approval } from '../src/lib/approvals'
 import type { Balance, NftHolding } from '../src/lib/balances'
+import type { BatchPlan } from '../src/lib/batch'
 import type { Plan } from '../src/lib/plan'
 import type { SwapQuote } from '../src/lib/swap'
 import type { TokenListToken } from '../src/lib/tokens'
-import { approvalLabel, balanceLines, contactLines, parseErrorLines, planLines, quoteLines, shortData } from '../src/menu/format'
+import { approvalLabel, balanceLines, batchLines, contactLines, parseErrorLines, planLines, quoteLines, shortData, wrapWords } from '../src/menu/format'
 import { checkAmount } from '../src/menu/funds'
 import { ALICE, USDC, VITALIK } from './helpers'
 
@@ -49,6 +50,17 @@ const plan: Plan = {
     },
   ],
 }
+
+/** A batch of USDC or BAYC to alice, then vitalik.eth: one recipient per amount. */
+const batch = (kind: 'erc20' | 'erc721', amounts: string[]): BatchPlan => ({
+  ...plan,
+  asset: { kind, address: USDC, symbol: kind === 'erc20' ? 'USDC' : 'BAYC', decimals: kind === 'erc20' ? 6 : null },
+  recipients: amounts.map((amount, i) => ({ address: i ? VITALIK : ALICE, name: i ? 'vitalik.eth' : null, amount, raw: amount })),
+  total: kind === 'erc20' ? '12.5' : '2',
+  totalRaw: '0',
+  fee: '0.001',
+  feeWei: '1000000000000000',
+})
 
 describe('menu display', () => {
   test('shortens only long calldata, saying how long it is', () => {
@@ -133,6 +145,27 @@ describe('menu display', () => {
     const lines = parseErrorLines(errors)
     expect(lines).toHaveLength(11)
     expect(lines.at(-1)).toBe('…and 2 more')
+  })
+
+  test("lists a batch's recipients in full, with the total and the fee", () => {
+    expect(batchLines(batch('erc20', ['10', '2.5']), 'ETH')).toEqual([
+      `10 USDC  → ${ALICE}`,
+      `2.5 USDC → ${VITALIK} (vitalik.eth)`,
+      '',
+      "12.5 USDC to 2 recipients, plus the distributor's fee of 0.001 ETH",
+    ])
+    expect(batchLines(batch('erc721', ['7', '8']), 'ETH')).toEqual([
+      `BAYC #7 → ${ALICE}`,
+      `BAYC #8 → ${VITALIK} (vitalik.eth)`,
+      '',
+      "2 NFTs to 2 recipients, plus the distributor's fee of 0.001 ETH",
+    ])
+  })
+
+  test('wraps long messages at spaces, never splitting an address', () => {
+    expect(wrapWords('one two three four', 9)).toBe('one two\nthree\nfour')
+    expect(wrapWords(`send to ${VITALIK} now`, 20)).toBe(`send to\n${VITALIK}\nnow`)
+    expect(wrapWords('short\nlines stay', 20)).toBe('short\nlines stay')
   })
 
   test('takes only positive amounts', () => {
