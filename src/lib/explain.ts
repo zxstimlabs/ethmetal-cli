@@ -25,6 +25,14 @@ export function when(seconds: number): string {
   return `${day.format(date)}, ${time.format(date)}`
 }
 
+const utcDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+
+/** A time in Unix seconds in UTC, to the second: "15 Sept 2022, 06:42:59 UTC". For a moment on the chain, the same for everyone. */
+export function utc(seconds: number): string {
+  const date = new Date(seconds * 1000)
+  return `${utcDay.format(date)}, ${date.toISOString().slice(11, 19)} UTC`
+}
+
 /** Lines of columns, padded to line up: for lists a person reads. `right` lists the columns that line up on the right: numbers. */
 export function columns(rows: readonly (readonly string[])[], { indent = '  ', right = [] }: { indent?: string; right?: readonly number[] } = {}): string {
   const widths = rows.reduce<number[]>((w, row) => row.map((cell, i) => Math.max(w[i] ?? 0, cell.length)), [])

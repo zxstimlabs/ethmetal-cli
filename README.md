@@ -17,6 +17,8 @@ bun install
 bun run build        # dist/ethmetal
 ```
 
+This build keeps its data in `~/.ethmetal-dev`, apart from a release build's `~/.ethmetal`. To use one folder with both, set `ETHMETAL_HOME`.
+
 Or run it from source: `bun run dev -- <args>`.
 
 ## Usage

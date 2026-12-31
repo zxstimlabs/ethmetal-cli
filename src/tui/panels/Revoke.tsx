@@ -1,6 +1,6 @@
 import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
-import { type ApprovalKind, buildRevoke, buildRevokeAll, getApprovals } from '../../lib/approvals'
+import { type ApprovalKind, buildRevoke, buildRevokeAll, getApprovals, unreadApprovals } from '../../lib/approvals'
 import type { Plan } from '../../lib/plan'
 import { Form, type FormValues } from '../components/Form'
 import { Review } from '../components/Review'
@@ -59,13 +59,15 @@ export function ApprovalsPanel() {
     )
   }
   if (flow.busy) return <Busy message={flow.busy} />
-  if (!owner) return <Text dimColor>Set the account on the Home page first (e on the Account panel).</Text>
+  if (!owner) return <Text dimColor>Set the account on the Account page first (e there), or act as one of your wallets (enter in Wallets).</Text>
   if (error) return <Text color="red">{error}</Text>
   if (loaded.loading && !loaded.data) return <Busy message={`Checking approvals on ${app.chain}…`} />
 
   const checked = loaded.data?.checked
+  const unread = loaded.data && unreadApprovals(loaded.data)
   return (
     <Box flexDirection="column" gap={1}>
+      {unread && <Text color="yellow">! {unread}</Text>}
       <ScrollList
         index={cursor}
         active={active}

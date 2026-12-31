@@ -1,5 +1,5 @@
 import { isAddress } from 'viem'
-import { type Approval, buildRevoke, getApprovals, KNOWN_SPENDERS } from '../lib/approvals'
+import { type Approval, buildRevoke, getApprovals, KNOWN_SPENDERS, unreadApprovals } from '../lib/approvals'
 import { approvalLabel } from './format'
 import { ask, choose, type MenuState, needAccount, p, run } from './kit'
 import { showPlan } from './plan'
@@ -34,6 +34,8 @@ export async function approvalsMenu(state: MenuState): Promise<void> {
     (r) => `${r.approvals.length} live approval${r.approvals.length === 1 ? '' : 's'}`,
   )
   const { approvals, checked } = result
+  const unread = unreadApprovals(result)
+  if (unread) p.log.warn(unread)
   if (!approvals.length) {
     p.log.info(
       `None live among ${checked.tokens} tokens and ${checked.collections} collections, for ${checked.spenders.length} spenders. Any other approval can be revoked by naming it.`,

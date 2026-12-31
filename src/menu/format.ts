@@ -1,7 +1,7 @@
 import { formatEther, formatGwei, type Hex } from 'viem'
 import type { Approval } from '../lib/approvals'
-import type { Balance, NftHolding, TokenBalance } from '../lib/balances'
 import type { BatchPlan, ParseError } from '../lib/batch'
+import type { Holdings } from '../lib/holdings'
 import type { Plan } from '../lib/plan'
 import type { SwapQuote } from '../lib/swap'
 import type { Contact } from '../types/contact'
@@ -58,17 +58,18 @@ export function approvalLabel(a: Approval): string {
 const usd = (value: string | null) => (value === null ? '' : `  $${value}`)
 
 /** An address's balances: the native currency, tokens and NFTs. */
-export function balanceLines(native: Balance, tokens: TokenBalance[], nfts: NftHolding[]): string[] {
-  const held = nfts.filter((n) => n.count !== '0')
+export function balanceLines({ native, tokens, nfts, problems }: Holdings): string[] {
+  const held = nfts?.filter((n) => n.count !== '0') ?? []
   return [
     native.address,
     `${native.balance} ${native.symbol}${usd(native.valueUsd)}`,
+    ...problems.map((problem) => `! ${problem}`),
     '',
     'Tokens',
-    ...(tokens.length ? tokens.map((t) => `  ${t.balance ?? 'error'} ${t.symbol}  ${t.name}${t.verified ? '' : ' (added)'}${usd(t.valueUsd)}`) : ['  none on the list']),
+    ...(tokens?.length ? tokens.map((t) => `  ${t.balance ?? 'unknown'} ${t.symbol}  ${t.name}${t.verified ? '' : ' (added)'}${usd(t.valueUsd)}`) : [tokens ? '  none on the list' : '  unknown']),
     '',
     'NFTs',
-    ...(held.length ? held.map((n) => `  ${n.name}: ${n.tokenIds.length ? n.tokenIds.map((id) => `#${id}`).join(' ') : `${n.count ?? '?'} owned`}`) : ['  none found']),
+    ...(held.length ? held.map((n) => `  ${n.name}: ${n.tokenIds.length ? n.tokenIds.map((id) => `#${id}`).join(' ') : n.count === null ? 'unknown' : `${n.count} owned`}`) : [nfts ? '  none found' : '  unknown']),
   ]
 }
 

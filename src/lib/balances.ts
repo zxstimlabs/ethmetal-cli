@@ -25,6 +25,8 @@ export type Balance = {
   /** USD price and value, when the ETHmetal API has one. */
   priceUsd: string | null
   valueUsd: string | null
+  /** Why there's no price, when the ETHmetal API was asked and failed. */
+  priceProblem: string | null
 }
 
 export type BalanceRequest = {
@@ -40,7 +42,7 @@ export async function getBalance({ target, chain, rpcUrl }: BalanceRequest): Pro
   const network = await connect(chain, rpcUrl)
   const { nativeCurrency } = chains[chain]
   report(`Reading the ${nativeCurrency.symbol} balance…`)
-  const [wei, prices] = await Promise.all([rpc(() => network.client.getBalance({ address })), getPrices(network.chainId)])
+  const [wei, { prices, problem }] = await Promise.all([rpc(() => network.client.getBalance({ address })), getPrices(network.chainId)])
   const price = prices.get(NATIVE_ADDRESS) ?? null
   return {
     address,
@@ -52,6 +54,7 @@ export async function getBalance({ target, chain, rpcUrl }: BalanceRequest): Pro
     wei: wei.toString(),
     priceUsd: price,
     valueUsd: price === null ? null : usdValue(wei, nativeCurrency.decimals, price),
+    priceProblem: problem,
   }
 }
 
@@ -76,6 +79,7 @@ export type TokenBalance = {
 /**
  * ERC-20 balances, as the web app shows them: listed tokens with a balance,
  * and every custom token, even at zero. `all` keeps listed tokens at zero too.
+ * One that doesn't answer is kept, with a null balance: it may be held.
  */
 export async function getTokenBalances({
   owner,
@@ -87,12 +91,12 @@ export async function getTokenBalances({
   chain: ChainName
   rpcUrl?: string | undefined
   all?: boolean | undefined
-}): Promise<TokenBalance[]> {
+}): Promise<{ tokens: TokenBalance[]; priceProblem: string | null }> {
   const { client, chainId } = await connect(chain, rpcUrl)
   const tokens = knownTokens(chainId)
-  if (!tokens.length) return []
+  if (!tokens.length) return { tokens: [], priceProblem: null }
   report(`Reading ${tokens.length} token balances…`)
-  const [results, prices] = await Promise.all([
+  const [results, { prices, problem }] = await Promise.all([
     rpc(() =>
       client.multicall({
         contracts: tokens.map((t) => ({ address: t.address, abi: erc20Abi, functionName: 'balanceOf' as const, args: [owner] as const })),
@@ -101,7 +105,7 @@ export async function getTokenBalances({
     ),
     getPrices(chainId),
   ])
-  return tokens
+  const balances = tokens
     .map((t, i): TokenBalance => {
       const r = results[i]
       const raw = r?.status === 'success' ? r.result : null
@@ -119,7 +123,8 @@ export async function getTokenBalances({
         custom: t.custom,
       }
     })
-    .filter((t) => all || t.custom || (t.raw !== null && t.raw !== '0'))
+    .filter((t) => all || t.custom || t.raw !== '0')
+  return { tokens: balances, priceProblem: problem }
 }
 
 const enumerableAbi = parseAbi(['function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)'])
@@ -144,6 +149,7 @@ export type NftHolding = {
 /**
  * NFTs owned, from the known collections. Like the web app, token ids come
  * from ERC-721 Enumerable; other collections show only how many are owned.
+ * A collection that doesn't answer is kept, with a null count.
  */
 export async function getNftHoldings({ owner, chain, rpcUrl }: { owner: Address; chain: ChainName; rpcUrl?: string | undefined }): Promise<NftHolding[]> {
   const { client, chainId } = await connect(chain, rpcUrl)
@@ -174,7 +180,7 @@ export async function getNftHoldings({ owner, chain, rpcUrl }: { owner: Address;
 
   let offset = 0
   return holdings
-    .filter((h) => h.collection.custom || (h.count !== null && h.count > 0n))
+    .filter((h) => h.collection.custom || h.count !== 0n)
     .map(({ collection, count }): NftHolding => {
       let tokenIds: string[] = []
       let enumerable = true

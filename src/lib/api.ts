@@ -1,5 +1,6 @@
 import type { z } from 'incur'
 import { AppError } from './errors'
+import { plainText } from './plain-text'
 import { hostOf } from './progress'
 import { apiUrl } from './settings'
 
@@ -29,7 +30,7 @@ export async function callApi<T>(path: string, schema: z.ZodType<T>, init?: Requ
     throw new AppError('API_ERROR', `${hostOf(base)} didn't answer: ${error instanceof Error ? error.message : String(error)}`, { retryable: true })
   }
   if (!response.ok) {
-    const body = (await response.text().catch(() => '')).slice(0, 200)
+    const body = plainText(await response.text().catch(() => ''))
     throw new AppError('API_ERROR', `${hostOf(base)} answered ${response.status}${body ? `: ${body}` : ''}`, { retryable: response.status >= 500 || response.status === 429 })
   }
   const parsed = schema.safeParse(await response.json().catch(() => undefined))

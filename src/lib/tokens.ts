@@ -3,13 +3,16 @@ import { type Address, erc20Abi, erc721Abi, getAddress, isAddress, zeroAddress }
 import nftList from '../data/nft-list.json'
 import tokenList from '../data/token-list.json'
 import { type ChainName, chains } from './chains'
+import { CHECKED_TOKENS } from './checked-tokens'
 import { AppError } from './errors'
 import { connect, rpc } from './network'
+import { plainText } from './plain-text'
 import { report } from './progress'
 import { readDoc, transact, writeDoc } from './store'
 
 // Tokens and NFT collections: the web app's bundled lists (Uniswap's default
-// list and well-known collections; mainnet only), plus ones the user adds, in
+// list and well-known collections; mainnet only), the checked tokens on every
+// chain (checked-tokens.ts), plus ones the user adds, in
 // the custom-tokens and custom-nfts documents (the web's "customTokens" and
 // "customNfts"). The list's ETH entry (the zero address) is the native
 // currency: swaps take it, balances read it with eth_getBalance.
@@ -28,9 +31,12 @@ const isNative = (address: string) => address === NATIVE_ADDRESS || address.toLo
  * Entries whose address isn't valid are skipped: viem refuses a whole
  * multicall over one bad address, which would hide every balance.
  */
-const LIST_TOKENS: TokenListToken[] = tokenList.tokens
+const BUNDLED: TokenListToken[] = tokenList.tokens
   .filter((t) => isAddress(t.address) && !isNative(t.address))
   .map((t) => ({ chainId: t.chainId, address: getAddress(t.address), name: t.name, symbol: t.symbol, decimals: t.decimals }))
+const bundled = new Set(BUNDLED.map((t) => `${t.chainId} ${t.address}`))
+/** The bundled list, then the checked tokens it doesn't have: all of those on Arbitrum and Base. */
+const LIST_TOKENS: TokenListToken[] = [...BUNDLED, ...CHECKED_TOKENS.filter((t) => !bundled.has(`${t.chainId} ${t.address}`)).map(({ group: _group, ...t }) => t)]
 const LIST_NFTS: NftCollection[] = nftList.collections
   .filter((c) => isAddress(c.address))
   .map((c) => ({ chainId: c.chainId, address: getAddress(c.address), name: c.name, symbol: c.symbol, standard: 'ERC721' }))
@@ -38,6 +44,9 @@ const LIST_NFTS: NftCollection[] = nftList.collections
 const address = z.string().refine((a) => isAddress(a), 'Not an address').transform((a) => getAddress(a))
 const TokensSchema = z.array(z.object({ chainId: z.number(), address, name: z.string(), symbol: z.string(), decimals: z.number() }))
 const NftsSchema = z.array(z.object({ chainId: z.number(), address, name: z.string(), symbol: z.string(), standard: z.literal('ERC721') }))
+
+/** A name or symbol from a contract, which may say anything: no control or invisible characters, and not too long. */
+const named = (text: string, max: number, otherwise: string) => plainText(text, max) || otherwise
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
@@ -134,7 +143,8 @@ export async function lookupToken(chain: ChainName, input: string, rpcUrl?: stri
   if (symbol.status !== 'success' || decimals.status !== 'success') {
     throw new AppError('NOT_FOUND', `${contract} doesn't answer as a token (ERC-20) on ${chain}`, { hint: 'Check the address and the chain.' })
   }
-  return { chainId, address: contract, name: name.status === 'success' ? name.result : symbol.result, symbol: symbol.result, decimals: decimals.result }
+  const known = named(symbol.result, 20, contract)
+  return { chainId, address: contract, name: name.status === 'success' ? named(name.result, 60, known) : known, symbol: known, decimals: decimals.result }
 }
 
 /** Finds a known collection by address, symbol or name (any case); an unknown address is read from the chain. */
@@ -169,7 +179,7 @@ export async function lookupNft(chain: ChainName, input: string, rpcUrl?: string
   if (name.status !== 'success' || symbol.status !== 'success') {
     throw new AppError('NOT_FOUND', `${contract} doesn't answer as an NFT collection (ERC-721) on ${chain}`, { hint: 'Check the address and the chain.' })
   }
-  return { chainId, address: contract, name: name.result, symbol: symbol.result, standard: 'ERC721' }
+  return { chainId, address: contract, name: named(name.result, 60, contract), symbol: named(symbol.result, 20, contract), standard: 'ERC721' }
 }
 
 export async function addCustomToken(chain: ChainName, input: string, rpcUrl?: string): Promise<TokenListToken> {

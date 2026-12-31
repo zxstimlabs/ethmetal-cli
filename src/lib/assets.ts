@@ -1,6 +1,6 @@
-import { type Address, getAddress } from 'viem'
-import checkedList from '../data/portfolio-tokens.json'
+import type { Address } from 'viem'
 import { type ChainName, chainNameOf, chains } from './chains'
+import { CHECKED_TOKENS } from './checked-tokens'
 import { plainText } from './plain-text'
 import { customTokens } from './tokens'
 
@@ -29,11 +29,11 @@ export function ether(chain: ChainName): Asset {
 
 const tokenId = (chain: ChainName, address: string) => `eip155:${chains[chain].id}/erc20:${address.toLowerCase()}`
 
-const CHECKED: readonly Asset[] = checkedList.tokens.flatMap((t) => {
-  const chain = chainNameOf(t.chain)
+const CHECKED: readonly Asset[] = CHECKED_TOKENS.flatMap((t) => {
+  const chain = chainNameOf(t.chainId)
   if (!chain) return []
   const id = tokenId(chain, t.address)
-  return [{ id, chain, address: getAddress(t.address), symbol: t.symbol, name: t.name, decimals: t.decimals, group: 'group' in t && typeof t.group === 'string' ? t.group : id, listed: true }]
+  return [{ id, chain, address: t.address, symbol: t.symbol, name: t.name, decimals: t.decimals, group: t.group ?? id, listed: true }]
 })
 
 /** How many tokens the checked list has. */

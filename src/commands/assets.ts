@@ -18,6 +18,8 @@ const usd = {
   valueUsd: z.string().nullable().describe('USD value, to the cent'),
 }
 
+const priceProblem = z.string().nullable().describe('Why prices are missing, when the ETHmetal API was asked and failed')
+
 const nftSchema = z.object({ chainId: z.number(), address: z.string(), name: z.string(), symbol: z.string(), standard: z.string() })
 
 export function registerAssetCommands(cli: Cli.Cli) {
@@ -34,6 +36,7 @@ export function registerAssetCommands(cli: Cli.Cli) {
       balance: z.string().describe('Balance in the native unit, as a decimal string'),
       wei: z.string().describe('Balance in wei, as an integer string'),
       ...usd,
+      priceProblem,
     }),
     examples: [
       { args: { target: 'vitalik.eth' }, description: 'Balance on your default chain' },
@@ -67,12 +70,13 @@ export function registerAssetCommands(cli: Cli.Cli) {
           custom: z.boolean().describe('Added with `ethmetal token add`'),
         }),
       ),
+      priceProblem,
     }),
     run: async ({ args, options }) => {
       const chain = chainFrom(options.chain)
       const owner = await ownerAddress(args.target, chain, options.rpc)
-      const tokens = await getTokenBalances({ owner: owner.address, chain, rpcUrl: options.rpc, all: options.all })
-      return { address: owner.address, ensName: owner.ensName, chain, tokens }
+      const held = await getTokenBalances({ owner: owner.address, chain, rpcUrl: options.rpc, all: options.all })
+      return { address: owner.address, ensName: owner.ensName, chain, ...held }
     },
   })
 
@@ -89,7 +93,7 @@ export function registerAssetCommands(cli: Cli.Cli) {
           address: z.string(),
           name: z.string(),
           symbol: z.string(),
-          count: z.string().nullable(),
+          count: z.string().nullable().describe('Null when the read failed: it may be held'),
           tokenIds: z.array(z.string()),
           enumerable: z.boolean(),
           verified: z.boolean(),

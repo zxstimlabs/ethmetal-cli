@@ -1,8 +1,10 @@
 import { type Address, isAddress } from 'viem'
-import { getBalance, getNftHoldings, getTokenBalances } from '../lib/balances'
+import { getNftHoldings, getTokenBalances } from '../lib/balances'
 import { type BatchAsset, buildBatchSend, parseRecipients } from '../lib/batch'
 import { chains } from '../lib/chains'
 import { loadContacts } from '../lib/contacts'
+import { count } from '../lib/explain'
+import { getHoldings } from '../lib/holdings'
 import { readTextInput } from '../lib/input'
 import { buildNftSend, buildSend, MESSAGE_MAX_BYTES } from '../lib/send'
 import { addCustomNft, addCustomToken, checkAddress, customNfts, customTokens, removeCustomNft, removeCustomToken } from '../lib/tokens'
@@ -39,17 +41,10 @@ export async function balancesMenu(state: MenuState): Promise<void> {
   const who = target || (await ask('Address, ENS name or contact', { placeholder: 'vitalik.eth' }))
   const data = await run(
     `Getting balances on ${state.chain}…`,
-    async () => {
-      const native = await getBalance({ target: who, chain: state.chain })
-      const [tokens, nfts] = await Promise.all([
-        getTokenBalances({ owner: native.address, chain: state.chain }).catch(() => []),
-        getNftHoldings({ owner: native.address, chain: state.chain }).catch(() => []),
-      ])
-      return { native, tokens, nfts }
-    },
+    () => getHoldings({ target: who, chain: state.chain }),
     (d) => `${d.native.balance} ${d.native.symbol} on ${state.chain}`,
   )
-  p.note(balanceLines(data.native, data.tokens, data.nfts).join('\n'), data.native.ensName ?? (data.native.address === state.account ? 'The account' : 'Balances'))
+  p.note(balanceLines(data).join('\n'), data.native.ensName ?? (data.native.address === state.account ? 'The account' : 'Balances'))
   await addedAssetsMenu(state)
 }
 
@@ -94,12 +89,13 @@ export async function sendMenu(state: MenuState): Promise<void> {
   // What the amount is in: known unless a token is typed in by address.
   let unit: string = symbol
   if (kind === 'token') {
-    const held = (await run('Finding your tokens…', () => getTokenBalances({ owner: from, chain: state.chain }), (t) => `${t.length} token${t.length === 1 ? '' : 's'} held`)).filter(
-      (t) => t.raw !== null && t.raw !== '0',
+    const held = (await run('Finding your tokens…', () => getTokenBalances({ owner: from, chain: state.chain }), (r) => `${count(r.tokens.filter((t) => t.raw !== '0').length, 'token')} held`)).tokens.filter(
+      // One that didn't answer is listed too: it may be held.
+      (t) => t.raw !== '0',
     )
     const pick = await search(
       held.length ? 'Which token? Type to narrow the list' : 'Which token?',
-      held.map((t) => ({ value: t, label: t.symbol, hint: `${t.balance ?? '?'} available · ${t.name}` })),
+      held.map((t) => ({ value: t, label: t.symbol, hint: `${t.balance === null ? "balance couldn't be read" : `${t.balance} available`} · ${t.name}` })),
       { value: null, label: 'Another token…', hint: 'symbol or contract address' },
     )
     token = pick?.address ?? (await ask('Token symbol or contract address'))

@@ -141,10 +141,14 @@ describe('the app', () => {
   test('sets the account on its page', async () => {
     const app = await renderApp()
     try {
-      await app.waitFor('no account')
+      await app.waitFor('No wallets yet')
+      // Only the pages that act as an address say there's none yet.
+      expect(app.frame()).not.toContain('no address to act as')
       expect(app.frame()).toContain('ETHmetal')
       expect(app.frame()).toContain('view-only')
-      await app.press('2', 'e', VITALIK, ENTER)
+      await app.press('2')
+      await app.waitFor('no address to act as yet (Account › e)')
+      await app.press('e', VITALIK, ENTER)
       await app.waitFor('Set the account')
       // The balances panel loads the account's.
       await app.waitFor('10 ETH')
@@ -240,7 +244,7 @@ describe('the app', () => {
   test('shows the keys with ?', async () => {
     const app = await renderApp()
     try {
-      await app.waitFor('no account')
+      await app.waitFor('No wallets yet')
       await app.press('?')
       await app.waitFor('copy them as JSON')
       await app.press(ESC)

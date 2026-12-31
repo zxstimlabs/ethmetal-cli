@@ -118,9 +118,9 @@ describe('menu display', () => {
   })
 
   test('lists balances, skipping collections held at zero', () => {
-    const native: Balance = { address: VITALIK, ensName: null, chain: 'ethereum', chainId: 1, symbol: 'ETH', balance: '2', wei: '2', priceUsd: '3000', valueUsd: '6000.00' }
+    const native: Balance = { address: VITALIK, ensName: null, chain: 'ethereum', chainId: 1, symbol: 'ETH', balance: '2', wei: '2', priceUsd: '3000', valueUsd: '6000.00', priceProblem: null }
     const nft: NftHolding = { address: USDC, name: 'Apes', symbol: 'APE', count: '0', tokenIds: [], enumerable: true, verified: true, custom: false }
-    expect(balanceLines(native, [], [nft, { ...nft, name: 'Punks', count: '2', tokenIds: ['1', '2'] }])).toEqual([
+    expect(balanceLines({ native, tokens: [], nfts: [nft, { ...nft, name: 'Punks', count: '2', tokenIds: ['1', '2'] }], problems: [] })).toEqual([
       VITALIK,
       '2 ETH  $6000.00',
       '',
@@ -129,6 +129,18 @@ describe('menu display', () => {
       '',
       'NFTs',
       '  Punks: #1 #2',
+    ])
+    // A part that couldn't be read says so: it's never an empty list.
+    expect(balanceLines({ native, tokens: null, nfts: null, problems: ["Tokens on Ethereum couldn't be read. It timed out."] })).toEqual([
+      VITALIK,
+      '2 ETH  $6000.00',
+      "! Tokens on Ethereum couldn't be read. It timed out.",
+      '',
+      'Tokens',
+      '  unknown',
+      '',
+      'NFTs',
+      '  unknown',
     ])
   })
 

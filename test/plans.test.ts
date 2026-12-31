@@ -2,12 +2,14 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { decodeFunctionData, erc20Abi, erc721Abi, getAddress, hexToString, maxUint256, parseEther, parseTransaction } from 'viem'
 import { BatchDistributorAbi } from '../src/lib/abis/batch-distributor-abi'
 import { setAccount } from '../src/lib/account'
-import { buildRevoke, buildRevokeAll, getApprovals, KNOWN_SPENDERS, PERMIT2 } from '../src/lib/approvals'
+import { buildRevoke, buildRevokeAll, getApprovals, KNOWN_SPENDERS, PERMIT2, unreadApprovals } from '../src/lib/approvals'
 import { getBalance, getNftHoldings, getTokenBalances } from '../src/lib/balances'
 import { BATCH_DISTRIBUTOR, buildBatchSend } from '../src/lib/batch'
 import { addContact } from '../src/lib/contacts'
+import { getHoldings } from '../src/lib/holdings'
 import { buildNftSend, buildSend } from '../src/lib/send'
 import { buildSwap, getSwapQuote, ZROUTER } from '../src/lib/swap'
+import { findToken } from '../src/lib/tokens'
 import { ALICE, appError, BOB, errorCode, expectValue, SLOW_TEST_MS, USDC, useTempHome, VITALIK, WETH } from './helpers'
 import { stringContaining } from './matchers'
 import { mockChain } from './mock-chain'
@@ -46,14 +48,37 @@ describe('balances', () => {
 
   test('tokens held, among the listed ones', async () => {
     const at = start()
-    const tokens = await getTokenBalances({ owner: VITALIK, ...at })
+    const { tokens } = await getTokenBalances({ owner: VITALIK, ...at })
     expect(tokens.map((t) => [t.symbol, t.balance])).toEqual([['USDC', '1000']])
   })
 
   test('NFTs held, with their ids', async () => {
     const at = start()
     const held = await getNftHoldings({ owner: VITALIK, ...at })
-    expect(held.filter((c) => c.count !== '0').map((c) => [c.symbol, c.tokenIds])).toEqual([['BAYC', ['7', '8']]])
+    expect(held.map((c) => [c.symbol, c.tokenIds])).toEqual([['BAYC', ['7', '8']]])
+  })
+
+  test('that do not answer are named, never dropped or shown as zero', async () => {
+    chain = mockChain({
+      balances: { [VITALIK]: 1n },
+      tokens: { [USDC]: { name: 'USD Coin', symbol: 'USDC', decimals: 6, balances: {}, broken: true } },
+      nfts: { [BAYC]: { name: 'BoredApeYachtClub', symbol: 'BAYC', owners: {}, broken: true } },
+    })
+    const at = { chain: 'ethereum' as const, rpcUrl: chain.url }
+    const held = await getHoldings({ target: VITALIK, ...at })
+    expect(held.tokens?.map((t) => [t.symbol, t.balance])).toEqual([['USDC', null]])
+    expect(held.nfts?.map((n) => [n.symbol, n.count])).toEqual([['BAYC', null]])
+    expect(held.problems).toEqual(["USDC didn't answer, so it may be held.", "Bored Ape Yacht Club didn't answer, so it may be held."])
+
+    const { approvals, unread } = await getApprovals({ target: VITALIK, ...at })
+    expect(approvals).toEqual([])
+    expect(unread.map((u) => [u.tokenSymbol, u.spenderName])).toEqual(KNOWN_SPENDERS.map((s) => ['USDC', s.name]))
+    expect(unreadApprovals({ unread })).toBe("3 approvals couldn't be checked, so they may be live: USDC didn't answer.")
+    expect((await appError(buildRevokeAll({ ...at, from: VITALIK }))).hint).toContain("couldn't be checked")
+  })
+
+  test('of the checked tokens on Base are found by symbol', async () => {
+    expect((await findToken('base', 'usdc')).address).toBe('0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913')
   })
 })
 

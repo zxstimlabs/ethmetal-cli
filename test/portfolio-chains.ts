@@ -1,5 +1,4 @@
 import { parseEther } from 'viem'
-import { portfolioTokens } from '../src/lib/assets'
 import { type ChainName, chainNames } from '../src/lib/chains'
 import { setRpc } from '../src/lib/settings'
 import { setPriceServer } from '../src/lib/token-prices'
@@ -40,19 +39,16 @@ export function llama(coins: Record<string, Coin>) {
 
 export const usdc = (balances: Record<string, bigint>, broken = false) => ({ name: 'USD Coin', symbol: 'USDC', decimals: 6, balances, broken })
 
-/** Every checked token of a chain, held by nobody: one that isn't deployed would count as not answering. */
-export const quiet = (chain: ChainName) => Object.fromEntries(portfolioTokens(chain).map((t) => [t.address ?? '', { name: t.name, symbol: t.symbol, decimals: t.decimals, balances: {} }]))
-
 /** Ethereum, Arbitrum and Base, as each wallet's servers. `down` leaves some without an answer. */
 export async function startWallets({ down = [], brokenUsdc = false }: { down?: ChainName[]; brokenUsdc?: boolean } = {}) {
   const mocks = {
     ethereum: mockChain({
       balances: { [VITALIK]: parseEther('2'), [ALICE]: parseEther('1') },
-      tokens: { ...quiet('ethereum'), [USDC]: usdc({ [VITALIK]: 1_000_000_000n }), [WETH]: { name: 'Wrapped Ether', symbol: 'WETH', decimals: 18, balances: { [ALICE]: parseEther('0.5') } } },
+      tokens: { [USDC]: usdc({ [VITALIK]: 1_000_000_000n }), [WETH]: { name: 'Wrapped Ether', symbol: 'WETH', decimals: 18, balances: { [ALICE]: parseEther('0.5') } } },
       etherPrice: 2000n,
     }),
-    arbitrum: mockChain({ chainId: 42_161, tokens: { ...quiet('arbitrum'), [ARBITRUM_USDC]: usdc({}) } }),
-    base: mockChain({ chainId: 8453, balances: { [ALICE]: parseEther('1') }, tokens: { ...quiet('base'), [BASE_USDC]: usdc({ [VITALIK]: 500_000_000n }, brokenUsdc) } }),
+    arbitrum: mockChain({ chainId: 42_161, tokens: { [ARBITRUM_USDC]: usdc({}) } }),
+    base: mockChain({ chainId: 8453, balances: { [ALICE]: parseEther('1') }, tokens: { [BASE_USDC]: usdc({ [VITALIK]: 500_000_000n }, brokenUsdc) } }),
   }
   for (const chain of chainNames) {
     stops.push(mocks[chain].stop)

@@ -146,6 +146,7 @@ describe('amounts', () => {
     expect(usdValue(1_500_000n, 6, '1.00')).toBe('1.50')
     expect(usdValue(10n ** 18n, 18, '3456.789')).toBe('3456.78')
     expect(usdValue(1n, 18, '3000')).toBe('0.00')
+    expect(usdValue(1n, 18, 'n/a')).toBeNull()
   })
 })
 

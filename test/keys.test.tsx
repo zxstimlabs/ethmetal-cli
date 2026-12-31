@@ -1,14 +1,23 @@
-import { expect, test } from 'bun:test'
+import { expect, setDefaultTimeout, test } from 'bun:test'
 import { Text } from 'ink'
 import { render } from 'ink-testing-library'
 import { useState } from 'react'
 import { splitKeys, useKeys } from '../src/tui/keys'
 import { AppStateProvider } from '../src/tui/state'
-import { useTempHome } from './helpers'
+import { SCREEN_WAIT_MS, SLOW_TEST_MS, useTempHome } from './helpers'
 
 useTempHome()
+setDefaultTimeout(SLOW_TEST_MS)
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 200))
+
+/** Checks the screen ends up as `text`: waits for it, however busy the machine is, and then for anything that would still change it. */
+async function endsAs(app: { lastFrame: () => string | undefined }, text: string) {
+  const end = Date.now() + SCREEN_WAIT_MS
+  while (app.lastFrame() !== text && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 20))
+  await settle()
+  expect(app.lastFrame()).toBe(text)
+}
 
 /** Work that takes well over React's 5 ms time slice, like a render on a busy machine. */
 function slowWork(): number {
@@ -60,13 +69,11 @@ test('a handler takes a key pressed the moment its screen shows, and none once i
     await settle()
     pressWhenShown('on:', 'b')
     app.stdin.write('a')
-    await settle()
-    expect(app.lastFrame()).toBe('on:b')
+    await endsAs(app, 'on:b')
 
     pressWhenShown('off:', 'd')
     app.stdin.write('z')
-    await settle()
-    expect(app.lastFrame()).toBe('off:bz')
+    await endsAs(app, 'off:bz')
   } finally {
     app.unmount()
   }
@@ -116,14 +123,13 @@ test('keys typed in one read reach their handlers one at a time, each after the 
     await settle()
     // Typed while the app was busy: the terminal hands it over in one read.
     app.stdin.write('ab\rcd\r')
-    await settle()
-    expect(app.lastFrame()).toBe('ab|cd|sent')
+    await endsAs(app, 'ab|cd|sent')
   } finally {
     app.unmount()
   }
 })
 
-/** A review screen: Enter signs. */
+/** A review screen: Enter takes the one thing on it. */
 function Review() {
   const [signed, setSigned] = useState(false)
   useKeys((_input, key) => {
@@ -142,11 +148,9 @@ test('a paste is never keys: an Enter pasted on a screen with no text field pres
     await settle()
     // Bracketed paste, as terminals send it while it is on.
     app.stdin.write('\u001B[200~0x1111111111111111111111111111111111111111\r\u001B[201~')
-    await settle()
-    expect(app.lastFrame()).toBe('review')
+    await endsAs(app, 'review')
     app.stdin.write('\r')
-    await settle()
-    expect(app.lastFrame()).toBe('signed')
+    await endsAs(app, 'signed')
   } finally {
     app.unmount()
   }

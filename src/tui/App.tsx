@@ -128,7 +128,8 @@ function Shell() {
           {'  '}
           {app.chain} · {hostOf(rpcUrlFor(app.chain))}
         </Text>
-        {app.account ? <Text>{'  '}{app.account.ensName ?? app.account.address}</Text> : <Text color="yellow">{'  '}no account (Account › e)</Text>}
+        {app.account && <Text>{'  '}acting as {app.account.ensName ?? app.account.address}</Text>}
+        {!app.account && page.needsAccount && <Text color="yellow">{'  '}no address to act as yet (Account › e)</Text>}
         <Text dimColor>{'  '}view-only</Text>
       </Text>
       <TabBar items={pages.map((p) => p.label)} active={nav.page} numbered />

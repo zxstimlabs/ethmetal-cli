@@ -30,6 +30,9 @@ export function registerApprovalCommands(cli: Cli.Cli) {
           unlimited: z.boolean(),
         }),
       ),
+      unread: z
+        .array(z.object({ kind: z.enum(['erc20', 'erc721-all']), token: z.string(), tokenSymbol: z.string(), spender: z.string(), spenderName: z.string().nullable() }))
+        .describe("Approvals that couldn't be checked: they may be live"),
       checked: z.object({ tokens: z.number(), collections: z.number(), spenders: z.array(z.string()) }),
     }),
     examples: [{ options: { spender: ['0x1111111254EEB25477B68fb85Ed929f73A960582'] }, description: "The account's, also checking 1inch's v5 router" }],

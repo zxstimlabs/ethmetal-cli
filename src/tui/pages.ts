@@ -13,6 +13,8 @@ export type PageDef = {
   panels: [PanelDef, ...PanelDef[]]
   /** The columns each panel needs beside another, when it's more than a full address. */
   panelWidth?: number
+  /** Its panels act as the account, so the header says when none is set. */
+  needsAccount?: boolean
 }
 
 export const pages: [PageDef, ...PageDef[]] = [
@@ -27,6 +29,7 @@ export const pages: [PageDef, ...PageDef[]] = [
   },
   {
     label: 'Account',
+    needsAccount: true,
     panels: [
       { id: 'account', title: 'Account (view-only)' },
       { id: 'balances', title: 'Balances' },
@@ -34,14 +37,16 @@ export const pages: [PageDef, ...PageDef[]] = [
   },
   {
     label: 'Send',
+    needsAccount: true,
     panels: [
       { id: 'send', title: 'Send' },
       { id: 'batch', title: 'Batch send' },
     ],
   },
-  { label: 'Swap', panels: [{ id: 'swap', title: 'Swap' }] },
+  { label: 'Swap', needsAccount: true, panels: [{ id: 'swap', title: 'Swap' }] },
   {
     label: 'Revoke',
+    needsAccount: true,
     panels: [
       { id: 'approvals', title: 'Approvals' },
       { id: 'revoke', title: 'Revoke by address' },

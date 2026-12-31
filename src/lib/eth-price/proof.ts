@@ -8,15 +8,15 @@ import {
   numberToHex,
 } from 'viem'
 
+import { AppError } from '../errors'
 import { type PoolInfo, STORAGE_SLOTS, USDC } from './constants'
 import type { BlockHeader } from './find-block'
 import type { EthClient, PoolReading, PriceSource } from './types'
 
 /** A proof that doesn't hash-link to the root, or is malformed. */
-export class ProofError extends Error {
+export class ProofError extends AppError {
   constructor(message: string) {
-    super(message)
-    this.name = 'ProofError'
+    super('PROOF_FAILED', `The proof doesn't hold: ${message}`, { hint: "Don't rely on this price. Try another server." })
   }
 }
 

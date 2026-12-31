@@ -16,7 +16,10 @@ import {
 } from 'viem'
 import { BatchDistributorAbi } from '../src/lib/abis/batch-distributor-abi'
 import { ZQUOTER_ABI } from '../src/lib/abis/zquoter-abi'
+import nftList from '../src/data/nft-list.json'
+import tokenList from '../src/data/token-list.json'
 import { BATCH_DISTRIBUTOR } from '../src/lib/batch'
+import { CHECKED_TOKENS } from '../src/lib/checked-tokens'
 import { multicall1Abi, uniswapV1ExchangeAbi, uniswapV1FactoryAbi, uniswapV2FactoryAbi, uniswapV2PairAbi, uniswapV3FactoryAbi, uniswapV3PoolAbi } from '../src/lib/eth-price/abis'
 import { MULTICALL1, UNISWAP_V1_FACTORY, UNISWAP_V1_USDC_ETH, UNISWAP_V2_FACTORY, UNISWAP_V2_USDC_WETH, UNISWAP_V3_FACTORY, UNISWAP_V3_USDC_WETH_005, USDC, WETH } from '../src/lib/eth-price/constants'
 import { ZQUOTER, ZROUTER } from '../src/lib/swap'
@@ -31,9 +34,9 @@ import { ZQUOTER, ZROUTER } from '../src/lib/swap'
 const MULTICALL3 = '0xca11bde05977b3631167028862be2a173976ca11'
 const enumerableAbi = parseAbi(['function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)'])
 
-/** `broken` makes balanceOf fail, as a paused or destroyed contract's does. */
+/** `broken` makes balanceOf and allowance fail, as a paused or destroyed contract's does. */
 export type MockToken = { broken?: boolean; name: string; symbol: string; decimals: number; balances: Record<string, bigint>; allowances?: Record<string, bigint> }
-export type MockNft = { name: string; symbol: string; owners: Record<string, string>; enumerable?: boolean; approvedForAll?: string[] }
+export type MockNft = { broken?: boolean; name: string; symbol: string; owners: Record<string, string>; enumerable?: boolean; approvedForAll?: string[] }
 /** What zQuoter answers: the output for any swap, and the AMM it says it went through. */
 export type MockQuote = { amountOut: bigint; source?: number; twoHop?: boolean }
 
@@ -53,6 +56,14 @@ class RpcFailure extends Error {
   }
 }
 const revert = (reason: string) => new RpcFailure(3, `execution reverted: ${reason}`)
+
+/** What the bundled lists have on a chain: every one is deployed and held by nobody, unless a test says otherwise. */
+const listedTokens = (chainId: number): Record<string, MockToken> =>
+  Object.fromEntries([...CHECKED_TOKENS, ...tokenList.tokens].filter((t) => t.chainId === chainId && !/^0x0{40}$/.test(t.address)).map((t) => [lower(t.address), { name: t.name, symbol: t.symbol, decimals: t.decimals, balances: {} }]))
+const listedNfts = (chainId: number): Record<string, MockNft> =>
+  Object.fromEntries(nftList.collections.filter((c) => c.chainId === chainId).map((c) => [lower(c.address), { name: c.name, symbol: c.symbol, owners: {} }]))
+
+const lowered = <T>(given: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(given).map(([a, v]) => [lower(a), v]))
 
 export function mockChain({
   chainId = 1,
@@ -91,7 +102,7 @@ export function mockChain({
   const state: State = {
     eth: new Map(Object.entries(balances).map(([a, v]) => [lower(a), v])),
     tokens: new Map(
-      Object.entries(tokens).map(([a, t]) => [
+      Object.entries({ ...listedTokens(chainId), ...lowered(tokens) }).map(([a, t]) => [
         lower(a),
         {
           meta: t,
@@ -101,7 +112,7 @@ export function mockChain({
       ]),
     ),
     nfts: new Map(
-      Object.entries(nfts).map(([a, n]) => [
+      Object.entries({ ...listedNfts(chainId), ...lowered(nfts) }).map(([a, n]) => [
         lower(a),
         { meta: n, owners: new Map(Object.entries(n.owners).map(([id, o]) => [id, lower(o)])), approved: new Set((n.approvedForAll ?? []).map(lower)) },
       ]),
@@ -233,6 +244,7 @@ export function mockChain({
           if (token.meta.broken) throw revert('paused')
           return encodeFunctionResult({ abi: erc20Abi, functionName: 'balanceOf', result: token.balances.get(lower(decoded.args[0])) ?? 0n })
         case 'allowance':
+          if (token.meta.broken) throw revert('paused')
           return encodeFunctionResult({ abi: erc20Abi, functionName: 'allowance', result: token.allowances.get(`${lower(decoded.args[0])}:${lower(decoded.args[1])}`) ?? 0n })
         case 'name':
           return encodeFunctionResult({ abi: erc20Abi, functionName: 'name', result: token.meta.name })
@@ -268,6 +280,7 @@ export function mockChain({
       const decoded = decodeFunctionData({ abi: erc721Abi, data })
       switch (decoded.functionName) {
         case 'balanceOf':
+          if (nft.meta.broken) throw revert('paused')
           return encodeFunctionResult({ abi: erc721Abi, functionName: 'balanceOf', result: BigInt([...nft.owners.values()].filter((o) => o === lower(decoded.args[0])).length) })
         case 'ownerOf': {
           const owner = nft.owners.get(String(decoded.args[0]))

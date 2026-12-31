@@ -1,6 +1,6 @@
 import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
-import { type Balance, getBalance, getNftHoldings, getTokenBalances, type NftHolding, type TokenBalance } from '../../lib/balances'
+import { getHoldings, type Holdings } from '../../lib/holdings'
 import { withProgress } from '../../lib/progress'
 import { addCustomToken, removeCustomToken } from '../../lib/tokens'
 import { Form } from '../components/Form'
@@ -76,8 +76,6 @@ export function AccountPanel() {
   )
 }
 
-type Data = { native: Balance; tokens: TokenBalance[]; nfts: NftHolding[] }
-
 /** ETH, tokens and NFTs of the account, or of an address looked up with l. */
 export function BalancesPanel() {
   const app = useAppState()
@@ -93,18 +91,10 @@ export function BalancesPanel() {
   const target = other ?? app.account?.address
   const loaded = useLoad(
     `${target}:${app.chain}:${tick}`,
-    async (): Promise<{ ok: true; data: Data } | { ok: false; message: string }> => {
+    async (): Promise<{ ok: true; data: Holdings } | { ok: false; message: string }> => {
       if (!target) return { ok: false, message: 'No account' }
       try {
-        const data = await withProgress(setProgress, async () => {
-          const native = await (app.lookup ?? getBalance)({ target, chain: app.chain })
-          const [tokens, nfts] = await Promise.all([
-            getTokenBalances({ owner: native.address, chain: app.chain }).catch(() => []),
-            getNftHoldings({ owner: native.address, chain: app.chain }).catch(() => []),
-          ])
-          return { native, tokens, nfts: nfts.filter((n) => n.count !== '0') }
-        })
-        return { ok: true, data }
+        return { ok: true, data: await withProgress(setProgress, () => getHoldings({ target, chain: app.chain }, app.lookup)) }
       } catch (e) {
         return { ok: false, message: errorText(e) }
       }
@@ -115,7 +105,9 @@ export function BalancesPanel() {
   useEffect(() => setHint(mode === 'list' ? `←→ tokens/NFTs · ↑↓ scroll · r refresh · l look up an address${other ? ' · esc back to the account' : ''} · a add a token · x remove an added one` : undefined), [mode, other, setHint])
 
   const data = loaded.data?.ok ? loaded.data.data : undefined
-  const rows = tab === 'tokens' ? (data?.tokens.length ?? 0) : (data?.nfts.length ?? 0)
+  const tokens = data?.tokens ?? []
+  const nfts = data?.nfts ?? []
+  const rows = tab === 'tokens' ? tokens.length : nfts.length
 
   useKeys(
     (input, key) => {
@@ -129,7 +121,7 @@ export function BalancesPanel() {
       if (input === 'l') return setMode('lookup')
       if (input === 'a') return setMode('add')
       if (key.escape && other) return setOther(undefined)
-      const token = tab === 'tokens' ? data?.tokens[cursor] : undefined
+      const token = tab === 'tokens' ? tokens[cursor] : undefined
       if (input === 'x' && token?.custom) {
         removeCustomToken(app.chain, token.address)
         setStatus({ tone: 'ok', text: `Removed ${token.symbol}` })
@@ -183,19 +175,28 @@ export function BalancesPanel() {
         </Text>
       </Box>
       <Text>
-        <Text inverse={tab === 'tokens'}> Tokens ({data.tokens.length}) </Text> <Text inverse={tab === 'nfts'}> NFTs ({data.nfts.length}) </Text>
+        <Text inverse={tab === 'tokens'}> Tokens ({data.tokens ? tokens.length : '?'}) </Text> <Text inverse={tab === 'nfts'}> NFTs ({data.nfts ? nfts.length : '?'}) </Text>
       </Text>
+      {data.problems.length > 0 && (
+        <Box flexDirection="column">
+          {data.problems.map((problem) => (
+            <Text key={problem} color="yellow">
+              ! {problem}
+            </Text>
+          ))}
+        </Box>
+      )}
       {tab === 'tokens' ? (
         <ScrollList
           index={cursor}
           active={active}
           height={8}
-          empty={<Text dimColor>No listed tokens held. Press a to add one by address.</Text>}
-          items={data.tokens.map((t) => ({
+          empty={<Text dimColor>{data.tokens ? 'No listed tokens held. Press a to add one by address.' : 'Unknown: press r to try again.'}</Text>}
+          items={tokens.map((t) => ({
             key: t.address,
             node: (
               <Text>
-                <Text bold>{t.balance ?? '?'}</Text> {t.symbol}
+                {t.balance === null ? <Text color="yellow">unknown</Text> : <Text bold>{t.balance}</Text>} {t.symbol}
                 {t.valueUsd !== null && <Text dimColor> · ${t.valueUsd}</Text>}
                 {t.custom && <Text color="yellow"> · added</Text>}
               </Text>
@@ -207,12 +208,12 @@ export function BalancesPanel() {
           index={cursor}
           active={active}
           height={8}
-          empty={<Text dimColor>No NFTs held in the listed collections.</Text>}
-          items={data.nfts.map((n) => ({
+          empty={<Text dimColor>{data.nfts ? 'No NFTs held in the listed collections.' : 'Unknown: press r to try again.'}</Text>}
+          items={nfts.map((n) => ({
             key: n.address,
             node: (
               <Text>
-                <Text bold>{n.name}</Text> <Text dimColor>× {n.count}</Text>
+                <Text bold>{n.name}</Text> {n.count === null ? <Text color="yellow">unknown</Text> : <Text dimColor>× {n.count}</Text>}
                 {n.tokenIds.length > 0 && <Text dimColor> · #{n.tokenIds.join(', #')}</Text>}
               </Text>
             ),

@@ -8,7 +8,7 @@ import { setPriceServer } from '../src/lib/token-prices'
 import { addCustomToken } from '../src/lib/tokens'
 import { ALICE, appError, errorCode, readCli, runCli, SLOW_TEST_MS, USDC, useTempHome } from './helpers'
 import { mockChain } from './mock-chain'
-import { BASE_USDC, type Coin, llama, quiet, startWallets, stopAll, stops, usdc } from './portfolio-chains'
+import { BASE_USDC, type Coin, llama, startWallets, stopAll, stops } from './portfolio-chains'
 
 // The portfolio against three stand-in chains and a stand-in for DefiLlama.
 
@@ -135,7 +135,7 @@ describe('token prices', () => {
 describe('an added token', () => {
   test('is read, listed as yours, and its name is made safe to show', async () => {
     await startWallets()
-    const extra = mockChain({ tokens: { ...quiet('ethereum'), [USDC]: usdc({}), [UNKNOWN]: { name: 'Free \u001B[31mmoney', symbol: 'FREE\u202E', decimals: 0, balances: { [ALICE]: 7n } } } })
+    const extra = mockChain({ tokens: { [UNKNOWN]: { name: 'Free \u001B[31mmoney', symbol: 'FREE\u202E', decimals: 0, balances: { [ALICE]: 7n } } } })
     stops.push(extra.stop)
     await setRpc('ethereum', extra.url)
     await addCustomToken('ethereum', UNKNOWN)

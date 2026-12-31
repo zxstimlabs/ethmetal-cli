@@ -3,8 +3,10 @@ import { ownerAddress } from './account'
 import { BATCH_DISTRIBUTOR } from './batch'
 import { type ChainName } from './chains'
 import { AppError } from './errors'
+import { count, someOf } from './explain'
 import { connect, rpc } from './network'
 import { type Call, type Plan, preparePlan } from './plan'
+import { plainText } from './plain-text'
 import { report } from './progress'
 import { ZROUTER } from './swap'
 import { checkAddress, knownNfts, knownTokens } from './tokens'
@@ -49,13 +51,25 @@ export type Approval = {
   unlimited: boolean
 }
 
+/** An approval the token didn't answer about: it may be live. */
+export type UnreadApproval = Pick<Approval, 'kind' | 'token' | 'tokenSymbol' | 'spender' | 'spenderName'>
+
 export type ApprovalsResult = {
   owner: Address
   chain: ChainName
   chainId: number
   approvals: Approval[]
+  /** The ones that couldn't be checked. */
+  unread: UnreadApproval[]
   /** What was checked: how many tokens and collections, against which spenders. */
   checked: { tokens: number; collections: number; spenders: Address[] }
+}
+
+/** What's said of the approvals that couldn't be checked, or null when all were. */
+export function unreadApprovals({ unread }: Pick<ApprovalsResult, 'unread'>): string | null {
+  if (!unread.length) return null
+  const tokens = [...new Set(unread.map((u) => u.tokenSymbol))]
+  return `${count(unread.length, 'approval')} couldn't be checked, so ${unread.length === 1 ? 'it' : 'they'} may be live: ${someOf(tokens)} didn't answer.`
 }
 
 /** The spenders to check: the known ones, then any others given (deduplicated). */
@@ -147,11 +161,16 @@ export async function getApprovals({
       ]
     }),
   ].toSorted((a, b) => Number(b.unlimited) - Number(a.unlimited) || a.tokenSymbol.localeCompare(b.tokenSymbol))
+  const unread: UnreadApproval[] = [
+    ...erc20Pairs.flatMap((p, i) => (allowances[i]?.status === 'success' ? [] : [{ kind: 'erc20' as const, token: p.token.address, tokenSymbol: p.token.symbol, spender: p.spender.address, spenderName: p.spender.name }])),
+    ...nftPairs.flatMap((p, i) => (flags[i]?.status === 'success' ? [] : [{ kind: 'erc721-all' as const, token: p.collection.address, tokenSymbol: p.collection.symbol, spender: p.spender.address, spenderName: p.spender.name }])),
+  ]
   return {
     owner: owner.address,
     chain,
     chainId: network.chainId,
     approvals,
+    unread,
     checked: { tokens: tokens.length, collections: collections.length, spenders: checkedSpenders.map((s) => s.address) },
   }
 }
@@ -202,11 +221,15 @@ export async function buildRevoke(request: RevokeRequest): Promise<Plan> {
     const hasAllowance = allowance?.status === 'success' && typeof allowance.result === 'bigint' && allowance.result > 0n
     const hasAll = all?.status === 'success' && all.result === true
     const kind: ApprovalKind | null = t.kind ?? (hasAllowance ? 'erc20' : hasAll ? 'erc721-all' : null)
+    // A token answers for its allowance and a collection for its ApprovalForAll. Neither answering says nothing about what's live.
+    if (allowance?.status !== 'success' && all?.status !== 'success') {
+      throw new AppError('NOT_FOUND', `${t.token} didn't answer as a token or an NFT collection on ${chain}, so its approval couldn't be checked`, { hint: 'Check the address and the chain.' })
+    }
     if (!kind || (kind === 'erc20' && !hasAllowance) || (kind === 'erc721-all' && !hasAll)) {
       const what = kind === 'erc721-all' ? 'ApprovalForAll' : kind === 'erc20' ? 'allowance' : 'approval'
       throw new AppError('NOT_FOUND', `${t.spender} has no live ${what} on ${t.token} from ${from.address}`)
     }
-    const label = symbol?.status === 'success' && typeof symbol.result === 'string' ? symbol.result : t.token
+    const label = symbol?.status === 'success' && typeof symbol.result === 'string' ? plainText(symbol.result, 20) || t.token : t.token
     return revokeCall(kind, t.token, t.spender, label)
   })
   const [only] = calls
@@ -218,8 +241,10 @@ export async function buildRevoke(request: RevokeRequest): Promise<Plan> {
 export async function buildRevokeAll(
   request: Omit<RevokeRequest, 'targets'> & { unlimitedOnly?: boolean | undefined; spenders?: string[] | undefined },
 ): Promise<Plan> {
-  const { approvals } = await getApprovals({ target: request.from, chain: request.chain, spenders: request.spenders, rpcUrl: request.rpcUrl })
-  const chosen = approvals.filter((a) => !request.unlimitedOnly || a.unlimited)
-  if (!chosen.length) throw new AppError('NOT_FOUND', request.unlimitedOnly ? 'No unlimited approvals to revoke' : 'No live approvals to revoke')
-  return buildRevoke({ ...request, targets: chosen.map((a) => ({ token: a.token, spender: a.spender, kind: a.kind })) })
+  const result = await getApprovals({ target: request.from, chain: request.chain, spenders: request.spenders, rpcUrl: request.rpcUrl })
+  const unread = unreadApprovals(result)
+  const chosen = result.approvals.filter((a) => !request.unlimitedOnly || a.unlimited)
+  if (!chosen.length) throw new AppError('NOT_FOUND', request.unlimitedOnly ? 'No unlimited approvals to revoke' : 'No live approvals to revoke', unread ? { hint: unread } : {})
+  const plan = await buildRevoke({ ...request, targets: chosen.map((a) => ({ token: a.token, spender: a.spender, kind: a.kind })) })
+  return unread ? { ...plan, summary: `${plan.summary}. ${unread}` } : plan
 }
