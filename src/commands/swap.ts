@@ -1,6 +1,6 @@
 import { type Cli, z } from 'incur'
 import { buildSwap, findRoute, getSwapQuote } from '../lib/swap'
-import { planText, quoteLines, routeLines } from '../lib/text'
+import { planText, quoteLines, routeLines, unansweredLines } from '../lib/text'
 import { explained, said, shellWord } from './explain'
 import { chainFrom, chainOption, fromOption, onChain, PLAN_HINT, planOptions, planShape, readOnly, rpcOption, tokenSchema } from './shared'
 
@@ -32,7 +32,9 @@ const quoteSchema = z.object({
   slippageBps: z.number(),
   routes: z.array(routeSchema).describe('Best (most output) first'),
   best: routeSchema,
-  sources: z.array(z.object({ source: z.string(), status: z.enum(['ok', 'no-route', 'failed', 'skipped']), message: z.string().nullable() })),
+  sources: z
+    .array(z.object({ source: z.string(), status: z.enum(['ok', 'partial', 'no-route', 'failed', 'skipped']), message: z.string().nullable() }))
+    .describe("How each source did. After partial (some of its pools weren't checked) or failed, a better route may be missing. skipped: it isn't set up, or isn't on this chain"),
 })
 
 const swapArgs = z.object({
@@ -107,7 +109,7 @@ export function registerSwapCommands(cli: Cli.Cli) {
         rpcUrl: options.rpc,
         estimateGas: options.estimate,
       })
-      return said(plan, planText(plan))
+      return said(plan, planText(plan, unansweredLines(plan.quote)))
     }),
   })
 }

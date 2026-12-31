@@ -9,7 +9,8 @@ import { addContact } from '../src/lib/contacts'
 import { getHoldings } from '../src/lib/holdings'
 import { setRpc, setTokenPricesOn } from '../src/lib/settings'
 import { buildNftSend, buildSend } from '../src/lib/send'
-import { buildSwap, findRoute, getSwapQuote, ZROUTER } from '../src/lib/swap'
+import { buildSwap, findRoute, getSwapQuote, ZQUOTER, ZROUTER } from '../src/lib/swap'
+import { unansweredLines } from '../src/lib/text'
 import { findNft, findToken } from '../src/lib/tokens'
 import { impactBps, swapRouterAbi, UNISWAP, uniswapCall, v3Path } from '../src/lib/uniswap'
 import { ALICE, appError, BOB, errorCode, expectValue, SLOW_TEST_MS, USDC, useTempHome, VITALIK, WETH } from './helpers'
@@ -22,6 +23,8 @@ setDefaultTimeout(SLOW_TEST_MS)
 
 const BAYC = '0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D'
 const FEE = parseEther('0.001')
+/** An address as calldata has it. */
+const word = (address: string) => address.toLowerCase().slice(2).padStart(64, '0')
 /** A batch of reads (Multicall3's aggregate3) that has this in it: an address or a function's selector. */
 const batchWith = (part: string) => (data: string) => data.startsWith('0x82ad56cb') && data.includes(part.toLowerCase().replace(/^0x/, ''))
 
@@ -407,11 +410,57 @@ describe('a swap', () => {
     expect(error.message).not.toContain('no pool')
 
     await chain?.stop()
-    // V2's answer alone could be a worse price than V3's: Uniswap is named as failed, and the other source still counts.
+    // V2's answer alone may be a worse price than V3's, so the quote says what's missing.
     const half = start({ pools: [...pools, { version: 'V2', fee: 3_000, tokens: [WETH, USDC], reserves: [10n * ETHER, 20_000n * M] }], quote: { amountOut: 1_500n * M }, slowFor: batchWith(UNISWAP.ethereum.quoter) })
     const quote = await getSwapQuote({ ...half, ...ask })
-    expect(quote.routes.map((r) => r.aggregator)).toEqual(['zFi'])
-    expect(quote.sources).toContainEqual({ source: 'Uniswap', status: 'failed', message: stringContaining('timed out') })
+    expect(quote.routes.map((r) => r.aggregator)).toEqual(['Uniswap V2', 'zFi'])
+    expect(quote.sources).toContainEqual({ source: 'Uniswap', status: 'partial', message: stringContaining("not checked: the pair's own V3 pools") })
+    expect(quote.sources).toContainEqual({ source: 'Uniswap', status: 'partial', message: stringContaining('timed out') })
+  })
+
+  test('one slow source or hub costs only itself, and is named', async () => {
+    const pools: MockPool[] = [{ version: 'V3', fee: 500, tokens: [WETH, USDC], reserves: [10_000n * ETHER, 20_000_000n * M] }]
+    const ask = { from: VITALIK, tokenIn: 'ETH', tokenOut: 'USDC', amount: '1' }
+    const USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7'
+    const quoter = batchWith(UNISWAP.ethereum.quoter)
+    const viaUsdt = start({ pools, quote: { amountOut: 1_500n * M }, slowFor: (data) => quoter(data) && data.includes(USDT.slice(2)) })
+    const quote = await getSwapQuote({ ...viaUsdt, ...ask })
+    expect(quote.best).toMatchObject({ aggregator: 'Uniswap V3', via: '0.05% pool' })
+    const uniswap = quote.sources.find((s) => s.source === 'Uniswap')
+    expect(uniswap?.status).toBe('partial')
+    expect(uniswap?.message).toStartWith('not checked: V3 routes through USDT (')
+    expect(unansweredLines(quote)).toEqual([`! A better route may be missing. Uniswap: ${uniswap?.message}`])
+
+    // What a server answers late holds up its whole request, so none carries two of these. V2's paths are one search.
+    const parts = [ZQUOTER.toLowerCase(), `${word(WETH)}${word(USDC)}`, `${word(WETH)}${word(USDT)}`]
+    const v2 = UNISWAP.ethereum.v2?.toLowerCase().slice(2) ?? 'none'
+    const carried = (chain?.requests ?? []).filter((body) => !body.includes(v2)).map((body) => parts.filter((part) => body.includes(part)).length)
+    expect(Math.max(...carried)).toBe(1)
+    expect(carried.filter((n) => n === 1).length).toBeGreaterThanOrEqual(3)
+
+    await chain?.stop()
+    const zfi = start({ pools, quote: { amountOut: 1_500n * M }, slowFor: (data) => !data.startsWith('0x82ad56cb') && data.includes(`${word(VITALIK)}${word(VITALIK)}`) })
+    const without = await getSwapQuote({ ...zfi, ...ask })
+    expect(without.routes.map((r) => r.aggregator)).toEqual(['Uniswap V3'])
+    expect(without.sources).toContainEqual({ source: 'zFi', status: 'failed', message: stringContaining('timed out') })
+  })
+
+  test("a node that fails isn't taken for a contract that refuses", async () => {
+    const send = start({ slowFor: (data) => data.startsWith(toFunctionSelector('ownerOf(uint256)')) })
+    const owner = await appError(buildNftSend({ ...send, from: VITALIK, to: ALICE, collection: BAYC, tokenId: '7' }))
+    expect(owner).toMatchObject({ code: 'RPC_ERROR', retryable: true })
+    expect(owner.message).toMatch(/^localhost:\d+ failed to answer: request timed out$/)
+
+    await chain?.stop()
+    const gas = start({ slowFor: (data) => data === '0x' })
+    expect(await appError(buildSend({ ...gas, from: VITALIK, to: ALICE, amount: '1' }))).toMatchObject({ code: 'RPC_ERROR', retryable: true })
+  })
+
+  test("a source that isn't on the chain is skipped, and doesn't hide that there's no route", async () => {
+    chain = mockChain({ chainId: 8453, balances: { [VITALIK]: ETHER } })
+    const error = await appError(getSwapQuote({ chain: 'base', rpcUrl: chain.url, from: VITALIK, tokenIn: 'ETH', tokenOut: 'USDC', amount: '1' }))
+    expect(error.code).toBe('NO_ROUTE')
+    expect(error.message).toContain("zQuoter isn't deployed on base")
   })
 
   test('says when no source has a route', async () => {

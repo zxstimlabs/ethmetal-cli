@@ -48,9 +48,22 @@ function rpcError(error: unknown): unknown {
   // Servers that couldn't be reached, were busy or are on the wrong chain (rpc-transport.ts).
   const known = error.walk((e) => e instanceof AppError)
   if (known instanceof AppError) return known
+  const failing = nodeFailure(error)
+  if (failing) return new AppError('RPC_ERROR', `${failing.host} failed to answer: ${failing.reason}`, { retryable: true })
   const refused = nodeRefusal(error)
   if (refused) return new AppError('RPC_ERROR', `${refused.host} says: ${refused.reason}`, { retryable: false })
   return new AppError('RPC_ERROR', plainText(error.shortMessage), { retryable: true })
+}
+
+/**
+ * The node's own reason for failing, such as running out of time. viem calls
+ * that a contract's revert, but it says nothing about the contract. Some nodes
+ * do report a revert with the same code, in so many words.
+ */
+function nodeFailure(error: BaseError): { host: string; reason: string } | null {
+  const answer = error.walk((e) => e instanceof RpcRequestError)
+  if (!(answer instanceof RpcRequestError) || !answer.details || !TRANSIENT_CODES.has(answer.code) || /revert/i.test(answer.details)) return null
+  return { host: hostOf(answer.url) || 'The server', reason: plainText(answer.details) }
 }
 
 /**

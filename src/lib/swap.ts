@@ -5,7 +5,7 @@ import { ownerAddress } from './account'
 import { API_CHAIN_SLUG, callApi } from './api'
 import { type ChainName } from './chains'
 import { AppError } from './errors'
-import { connect, type Network, rpc } from './network'
+import { connect, type Network, rpc, openNetwork } from './network'
 import { type Call, type Plan, preparePlan } from './plan'
 import { report } from './progress'
 import { apiUrl } from './settings'
@@ -85,7 +85,12 @@ export type SwapRoute = {
   tx: { to: Address; data: Hex; value: string }
 }
 
-export type SourceStatus = { source: string; status: 'ok' | 'no-route' | 'failed' | 'skipped'; message: string | null }
+/**
+ * How a source did. `partial`: it has a route, but some of its pools weren't
+ * checked, so it may have a better one. `skipped`: it wasn't asked, as it isn't
+ * set up or isn't on this chain.
+ */
+export type SourceStatus = { source: string; status: 'ok' | 'partial' | 'no-route' | 'failed' | 'skipped'; message: string | null }
 
 export type SwapQuote = {
   chain: ChainName
@@ -129,18 +134,22 @@ const SWAP_GAS = 400_000n
 
 /** A route before its allowance is known. */
 type Offer = Omit<SwapRoute, 'allowance' | 'allowanceRaw' | 'needsApproval'>
+/** A source's routes, and what of it couldn't be checked. */
+type Offered = { offers: Offer[]; missing: string | null }
 type Trade = { from: Address; tokenIn: TokenListToken; tokenOut: TokenListToken; amountIn: bigint; slippageBps: number }
 
 const deadlineFromNow = () => BigInt(Math.floor(Date.now() / 1000) + DEADLINE_SECONDS)
 
 /** Uniswap's best routes in its own pools, as offers. */
-async function uniswapOffers(network: Network, { from, tokenIn, tokenOut, amountIn, slippageBps }: Trade): Promise<Offer[]> {
-  const known = knownTokens(network.chainId)
+async function uniswapOffers(open: () => Network, { from, tokenIn, tokenOut, amountIn, slippageBps }: Trade): Promise<Offered> {
+  const { chain, chainId } = open()
+  const known = knownTokens(chainId)
   const symbolOf = (address: Address) => known.find((t) => t.address === address)?.symbol ?? address
-  const routes = await uniswapRoutes(network, { tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn })
-  return routes.map((route) => {
+  const { routes, unchecked } = await uniswapRoutes(open, { tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn })
+  const missing = unchecked.length ? `not checked: ${unchecked.map((u) => u.what).join(', ')} (${[...new Set(unchecked.map((u) => u.error.message))].join('; ')})` : null
+  const offers = routes.map((route) => {
     const minOut = (route.amountOut * BigInt(10_000 - slippageBps)) / 10_000n
-    const tx = uniswapCall(network.chain, route, { tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn, minOut, recipient: from, deadline: deadlineFromNow() })
+    const tx = uniswapCall(chain, route, { tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn, minOut, recipient: from, deadline: deadlineFromNow() })
     return {
       aggregator: `Uniswap ${route.version}`,
       amountOut: formatUnits(route.amountOut, tokenOut.decimals),
@@ -152,6 +161,7 @@ async function uniswapOffers(network: Network, { from, tokenIn, tokenOut, amount
       tx: { ...tx, value: tx.value.toString() },
     }
   })
+  return { offers, missing }
 }
 
 /** zFi's best route, from zQuoter. Throws NO_ROUTE when there's none. */
@@ -264,7 +274,8 @@ const byOutput = (a: Offer, b: Offer) => {
 
 function sourceStatus(source: string, error: unknown): SourceStatus {
   const message = error instanceof Error ? error.message : String(error)
-  return { source, status: error instanceof AppError && error.code === 'NO_ROUTE' ? 'no-route' : 'failed', message }
+  const code = error instanceof AppError ? error.code : undefined
+  return { source, status: code === 'NO_ROUTE' ? 'no-route' : code === 'UNSUPPORTED_CHAIN' ? 'skipped' : 'failed', message }
 }
 
 /** Each offer with what its spender may spend already. ETH needs no approval. */
@@ -285,10 +296,11 @@ async function withAllowances({ client }: Network, { from, tokenIn, amountIn }: 
 type Answer = { offers: Offer[]; status: SourceStatus; error?: unknown }
 
 /** What a source offers, or how it went when it offers nothing. */
-async function ask(source: string, quoting: Promise<Offer[]>): Promise<Answer> {
+async function ask(source: string, quoting: Promise<Offered>): Promise<Answer> {
   try {
-    const offers = await quoting
-    return { offers, status: offers.length ? { source, status: 'ok', message: null } : { source, status: 'no-route', message: 'No aggregator returned a route' } }
+    const { offers, missing } = await quoting
+    if (!offers.length) return { offers, status: { source, status: 'no-route', message: 'No aggregator returned a route' } }
+    return { offers, status: { source, status: missing ? 'partial' : 'ok', message: missing } }
   } catch (error) {
     return { offers: [], status: sourceStatus(source, error), error }
   }
@@ -319,10 +331,12 @@ export async function getSwapQuote(request: QuoteRequest): Promise<SwapQuote> {
     offers: [],
     status: { source: 'aggregators', status: 'skipped', message: 'The ETHmetal API is not set: `ethmetal settings api <url>` adds KyberSwap, 0x and Uniswap\'s own router' },
   }
+  // Asked together, everything would go out as one request, which is as slow as its slowest part.
+  const open = () => openNetwork(chain, rpcUrl)
   const answers = await Promise.all([
-    ask('Uniswap', uniswapOffers(network, trade)),
-    ask('zFi', zfiOffer(network, trade).then((offer) => [offer])),
-    apiUrl() ? ask('aggregators', swapAggOffers(network.chainId, trade)) : skipped,
+    ask('Uniswap', uniswapOffers(open, trade)),
+    ask('zFi', zfiOffer(open(), trade).then((offer) => ({ offers: [offer], missing: null }))),
+    apiUrl() ? ask('aggregators', swapAggOffers(network.chainId, trade).then((offers) => ({ offers, missing: null }))) : skipped,
   ])
   const sources = answers.map((a) => a.status)
   const routes = await withAllowances(network, trade, answers.flatMap((a) => a.offers).toSorted(byOutput))

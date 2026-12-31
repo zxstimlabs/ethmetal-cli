@@ -9,10 +9,11 @@ import { knownTokens, NATIVE_ADDRESS } from './tokens'
 // come from QuoterV2 (V3's pools) and the V2 router; the swap goes to
 // SwapRouter02, which takes a plain approval rather than a Permit2 signature.
 //
-// The best route is found in two rounds. The first asks every fee tier of the
-// pair itself, and of the input to each hub (wrapped ether, USDC, USDT). The
-// second goes on from each hub with the most the first round could get there,
-// which is the best two-pool route through it: more in is never less out.
+// The best route is the pair's own pool with the best price, over every fee
+// tier, or two pools by way of a hub (wrapped ether, USDC, USDT): first the
+// most the input gets there, then on with that, since more in is never less
+// out. The pair, each hub and V2 are asked in requests of their own, so one
+// that's slow to answer costs only itself, and is named.
 
 type Contracts = {
   /** SwapRouter02. */
@@ -49,8 +50,6 @@ export const UNISWAP: Record<ChainName, Contracts> = {
 /** V3's fee tiers, in hundredths of a basis point: 500 is 0.05%. */
 const FEES = [100, 500, 3000, 10_000] as const
 const HUBS = ['USDC', 'USDT']
-/** Calldata per eth_call: about eight quotes, so a thin pool that's slow to quote doesn't take the rest down with it. */
-const BATCH_BYTES = 2048
 /** The price before the swap is read from a trade this much smaller. */
 const SMALLER = 1000n
 /** A smaller trade that gives fewer units than this is too coarse to compare to a basis point. */
@@ -103,59 +102,44 @@ export function v3Path(tokens: readonly Address[], fees: readonly number[]): Hex
 type Leg = { tokenIn: Address; tokenOut: Address; amountIn: bigint }
 type Quoted = { fee: number; amountOut: bigint }
 
-/** Each leg's best V3 pool, or undefined where there's none. */
-async function bestPools({ client, chain }: Network, legs: readonly Leg[]): Promise<(Quoted | undefined)[]> {
-  if (!legs.length) return []
-  const asks = legs.flatMap((leg) => FEES.map((fee) => ({ ...leg, fee })))
+/** A leg's best V3 pool, or undefined when there's none. */
+async function bestPool({ client, chain }: Network, leg: Leg): Promise<Quoted | undefined> {
   const answers = await rpc(async () =>
     answered(
       await client.multicall({
-        contracts: asks.map((a) => ({ address: UNISWAP[chain].quoter, abi: quoterAbi, functionName: 'quoteExactInputSingle' as const, args: [{ ...a, sqrtPriceLimitX96: 0n }] as const })),
+        contracts: FEES.map((fee) => ({ address: UNISWAP[chain].quoter, abi: quoterAbi, functionName: 'quoteExactInputSingle' as const, args: [{ ...leg, fee, sqrtPriceLimitX96: 0n }] as const })),
         // A fee tier without a pool reverts.
         allowFailure: true,
-        batchSize: BATCH_BYTES,
       }),
     ),
   )
-  return legs.map((_leg, i) => {
-    let best: Quoted | undefined
-    for (const [j, fee] of FEES.entries()) {
-      const answer = answers[i * FEES.length + j]
-      const amountOut = answer?.status === 'success' ? answer.result[0] : 0n
-      if (amountOut > (best?.amountOut ?? 0n)) best = { fee, amountOut }
-    }
-    return best
-  })
+  return most(
+    FEES.map((fee, i) => {
+      const answer = answers[i]
+      return { fee, amountOut: answer?.status === 'success' ? answer.result[0] : 0n }
+    }),
+  )
 }
 
 const most = <T extends { amountOut: bigint }>(routes: readonly T[]): T | undefined => routes.reduce<T | undefined>((best, r) => (r.amountOut > (best?.amountOut ?? 0n) ? r : best), undefined)
 
 type Found = Omit<UniswapRoute, 'priceImpactBps'>
 
-async function bestV3(network: Network, trade: Leg, hubs: readonly Address[]): Promise<Found | undefined> {
-  const { tokenIn, tokenOut, amountIn } = trade
-  const [direct, ...toHubs] = await bestPools(network, [trade, ...hubs.map((hub) => ({ tokenIn, tokenOut: hub, amountIn }))])
-  const reached = hubs.flatMap((hub, i) => {
-    const first = toHubs[i]
-    return first ? [{ hub, first }] : []
-  })
-  const onward = await bestPools(
-    network,
-    reached.map(({ hub, first }) => ({ tokenIn: hub, tokenOut, amountIn: first.amountOut })),
-  )
-  return most([
-    ...(direct ? [{ version: 'V3' as const, tokens: [tokenIn, tokenOut], fees: [direct.fee], amountOut: direct.amountOut }] : []),
-    ...reached.flatMap(({ hub, first }, i): Found[] => {
-      const second = onward[i]
-      return second ? [{ version: 'V3', tokens: [tokenIn, hub, tokenOut], fees: [first.fee, second.fee], amountOut: second.amountOut }] : []
-    }),
-  ])
+async function directV3(network: Network, { tokenIn, tokenOut, amountIn }: Leg): Promise<Found | undefined> {
+  const pool = await bestPool(network, { tokenIn, tokenOut, amountIn })
+  return pool && { version: 'V3', tokens: [tokenIn, tokenOut], fees: [pool.fee], amountOut: pool.amountOut }
+}
+
+async function hubV3(network: Network, { tokenIn, tokenOut, amountIn }: Leg, hub: Address): Promise<Found | undefined> {
+  const first = await bestPool(network, { tokenIn, tokenOut: hub, amountIn })
+  const second = first && (await bestPool(network, { tokenIn: hub, tokenOut, amountIn: first.amountOut }))
+  return second && { version: 'V3', tokens: [tokenIn, hub, tokenOut], fees: [first.fee, second.fee], amountOut: second.amountOut }
 }
 
 async function bestV2({ client }: Network, router: Address, { tokenIn, tokenOut, amountIn }: Leg, hubs: readonly Address[]): Promise<Found | undefined> {
   const paths = [[tokenIn, tokenOut], ...hubs.map((hub) => [tokenIn, hub, tokenOut])]
   const answers = await rpc(async () =>
-    answered(await client.multicall({ contracts: paths.map((path) => ({ address: router, abi: v2RouterAbi, functionName: 'getAmountsOut' as const, args: [amountIn, path] as const })), allowFailure: true, batchSize: BATCH_BYTES })),
+    answered(await client.multicall({ contracts: paths.map((path) => ({ address: router, abi: v2RouterAbi, functionName: 'getAmountsOut' as const, args: [amountIn, path] as const })), allowFailure: true })),
   )
   return most(
     paths.flatMap((tokens, i): Found[] => {
@@ -173,14 +157,15 @@ export function impactBps(trade: { in: bigint; out: bigint }, small: { in: bigin
 }
 
 /** The routes with their price impact, from what a thousandth of the trade would get on each. */
-async function withImpact({ client, chain }: Network, routes: readonly Found[], amountIn: bigint): Promise<UniswapRoute[]> {
+async function withImpact(open: () => Network, routes: readonly Found[], amountIn: bigint): Promise<UniswapRoute[]> {
   const small = amountIn / SMALLER
-  const { quoter, v2 } = UNISWAP[chain]
-  const v2Router = v2 ?? quoter
-  const read = (r: Found): Promise<bigint> =>
-    r.version === 'V3'
+  const read = (r: Found): Promise<bigint> => {
+    const { client, chain } = open()
+    const { quoter, v2 } = UNISWAP[chain]
+    return r.version === 'V3'
       ? client.readContract({ address: quoter, abi: quoterAbi, functionName: 'quoteExactInput', args: [v3Path(r.tokens, r.fees), small] }).then(([out]) => out)
-      : client.readContract({ address: v2Router, abi: v2RouterAbi, functionName: 'getAmountsOut', args: [small, r.tokens] }).then((amounts) => amounts.at(-1) ?? 0n)
+      : client.readContract({ address: v2 ?? quoter, abi: v2RouterAbi, functionName: 'getAmountsOut', args: [small, r.tokens] }).then((amounts) => amounts.at(-1) ?? 0n)
+  }
   return Promise.all(
     routes.map(async (r) => {
       // Not knowing the impact is said as such. It doesn't cost the route.
@@ -190,21 +175,45 @@ async function withImpact({ client, chain }: Network, routes: readonly Found[], 
   )
 }
 
+/** Pools the server didn't answer for: which, and why. */
+export type Unchecked = { what: string; error: AppError }
+
 /**
  * The best route in V3's pools and, on Ethereum, the best in V2's: at most
- * one of each. ether counts as wrapped ether. NO_ROUTE when there's neither.
+ * one of each. ether counts as wrapped ether. A better one may be among the
+ * pools in `unchecked`. NO_ROUTE when there's neither, or the server's failure
+ * when there may be. `open` gives a network whose requests go out by themselves.
  */
-export async function uniswapRoutes(network: Network, trade: Leg): Promise<UniswapRoute[]> {
-  const { weth, v2 } = UNISWAP[network.chain]
+export async function uniswapRoutes(open: () => Network, trade: Leg): Promise<{ routes: UniswapRoute[]; unchecked: Unchecked[] }> {
+  const { chain, chainId } = open()
+  const { weth, v2 } = UNISWAP[chain]
   const wrapped = (a: Address) => (a === NATIVE_ADDRESS ? weth : a)
   const leg = { tokenIn: wrapped(trade.tokenIn), tokenOut: wrapped(trade.tokenOut), amountIn: trade.amountIn }
   if (leg.tokenIn === leg.tokenOut) throw new AppError('NO_ROUTE', "Wrapping and unwrapping ether isn't a swap in Uniswap's pools")
-  const known = knownTokens(network.chainId).filter((t) => t.verified && HUBS.includes(t.symbol))
-  const hubs = [...new Set([weth, ...known.map((t) => t.address)])].filter((hub) => hub !== leg.tokenIn && hub !== leg.tokenOut)
-  const found = await Promise.all([bestV3(network, leg, hubs), v2 ? bestV2(network, v2, leg, hubs) : undefined])
-  const routes = found.filter((r) => r !== undefined)
-  if (!routes.length) throw new AppError('NO_ROUTE', 'Uniswap has no pool for this pair and amount')
-  return withImpact(network, routes, trade.amountIn)
+  const known = knownTokens(chainId).filter((t) => t.verified && HUBS.includes(t.symbol))
+  const hubs = new Map([[weth, 'ETH'], ...known.map((t) => [t.address, t.symbol] as const)])
+  hubs.delete(leg.tokenIn)
+  hubs.delete(leg.tokenOut)
+  const answers = await Promise.all([
+    checked("the pair's own V3 pools", directV3(open(), leg)),
+    ...[...hubs].map(([hub, symbol]) => checked(`V3 routes through ${symbol}`, hubV3(open(), leg, hub))),
+    ...(v2 ? [checked("V2's pools", bestV2(open(), v2, leg, [...hubs.keys()]))] : []),
+  ])
+  const found = answers.flatMap((a) => a.found ?? [])
+  const unchecked = answers.flatMap((a) => a.unchecked ?? [])
+  const routes = (['V3', 'V2'] as const).flatMap((version) => most(found.filter((r) => r.version === version)) ?? [])
+  if (!routes.length) throw unchecked[0]?.error ?? new AppError('NO_ROUTE', 'Uniswap has no pool for this pair and amount')
+  return { routes: await withImpact(open, routes, trade.amountIn), unchecked }
+}
+
+/** What a search found, or why the server didn't answer it. */
+async function checked(what: string, search: Promise<Found | undefined>): Promise<{ found?: Found | undefined; unchecked?: Unchecked }> {
+  try {
+    return { found: await search }
+  } catch (error) {
+    if (!(error instanceof AppError)) throw error
+    return { unchecked: { what, error } }
+  }
 }
 
 /** SwapRouter02's stand-in for itself as the recipient, to unwrap ether before paying it out. */

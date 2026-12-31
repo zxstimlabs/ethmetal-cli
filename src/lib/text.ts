@@ -144,6 +144,10 @@ export function approvalText({ tokenIn }: SwapQuote, route: SwapRoute): string |
 
 const isUnlimited = (raw: string | null) => raw !== null && BigInt(raw) >= UNLIMITED_THRESHOLD
 
+/** The sources a quote had to go without, in whole or in part: a better route may be missing. */
+export const unansweredLines = ({ sources }: SwapQuote): string[] =>
+  sources.filter((s) => s.status === 'failed' || s.status === 'partial').map((s) => `! A better route may be missing. ${s.source}: ${s.message ?? 'no answer'}`)
+
 /** A quote's routes, best first, then how each source did. */
 export function quoteLines(quote: SwapQuote): string[] {
   const symbol = quote.tokenOut.symbol

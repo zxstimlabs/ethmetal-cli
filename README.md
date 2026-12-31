@@ -117,6 +117,8 @@ A quote asks every source at once and lists the routes best first, each with its
 - **zFi**, on Ethereum: SushiSwap, Curve, zAMM and others.
 - **Aggregators**, when the ETHmetal API is set (below). Its fee of 0.1% is taken off before routes are compared.
 
+Each source is asked by itself, and so is each token Uniswap's routes go through, so one that's slow doesn't hold up the others' answers for good. What couldn't be checked is named, since a better route may be missing.
+
 `--route` takes another route than the best. In `swap` and `send`, an amount can be a share of what's held (`50%`) or `max`. For ETH, `max` leaves enough for the network fee.
 
 ### The ETHmetal API (optional)

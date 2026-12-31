@@ -154,6 +154,7 @@ export function mockChain({
   const block = 100n
   /** Every request's method, in order, for tests that check what was asked. */
   const calls: string[] = []
+  const requests: string[] = []
 
   function copy(): State {
     return {
@@ -535,7 +536,9 @@ export function mockChain({
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
-      const body: unknown = await req.json()
+      const text = await req.text()
+      requests.push(text.toLowerCase())
+      const body: unknown = JSON.parse(text)
       return Response.json(Array.isArray(body) ? body.map((r) => answer(RpcRequest.parse(r))) : answer(RpcRequest.parse(body)))
     },
   })
@@ -543,6 +546,8 @@ export function mockChain({
   return {
     url: server.url.href,
     calls,
+    /** Each HTTP request's body, in lower case, for tests that check what goes out together. */
+    requests,
     /** A token balance now, for checking that nothing changed. */
     tokenBalance: (token: Address, owner: Address) => state.tokens.get(lower(token))?.balances.get(lower(owner)) ?? 0n,
     stop: () => server.stop(true),
