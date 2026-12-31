@@ -1,4 +1,4 @@
-import { type Address, BaseError, type Chain, createPublicClient, type CustomTransport, getAddress, isAddress, type PublicClient, RpcRequestError } from 'viem'
+import { type Address, BaseError, type Chain, ContractFunctionExecutionError, createPublicClient, type CustomTransport, getAddress, isAddress, type PublicClient, RpcRequestError } from 'viem'
 import { normalize } from 'viem/ens'
 import { type ChainName, chains } from './chains'
 import { AppError } from './errors'
@@ -25,6 +25,20 @@ export async function rpc<T>(fn: () => Promise<T>): Promise<T> {
   } catch (error) {
     throw rpcError(error)
   }
+}
+
+/**
+ * A multicall's answers, when the server gave them. With allowFailure, viem
+ * gives a request that failed as a whole (a server too slow for it, say) as
+ * each of its calls failing, just as for a contract that isn't there. This
+ * throws that failure instead, for reads where a failed call means something:
+ * use it inside rpc().
+ */
+export function answered<T extends readonly { error?: Error | undefined }[]>(answers: T): T {
+  // A call's own failure names the call. The whole request's names Multicall3's.
+  const failed = answers.find(({ error }) => error instanceof ContractFunctionExecutionError && error.functionName === 'aggregate3')
+  if (failed) throw failed.error
+  return answers
 }
 
 function rpcError(error: unknown): unknown {

@@ -1,7 +1,7 @@
 import { type Address, encodeFunctionData, encodePacked, getAddress, type Hex, parseAbi } from 'viem'
 import type { ChainName } from './chains'
 import { AppError } from './errors'
-import { type Network, rpc } from './network'
+import { answered, type Network, rpc } from './network'
 import { knownTokens, NATIVE_ADDRESS } from './tokens'
 
 // Swaps through Uniswap's own pools, quoted and built on-chain: no price
@@ -107,13 +107,15 @@ type Quoted = { fee: number; amountOut: bigint }
 async function bestPools({ client, chain }: Network, legs: readonly Leg[]): Promise<(Quoted | undefined)[]> {
   if (!legs.length) return []
   const asks = legs.flatMap((leg) => FEES.map((fee) => ({ ...leg, fee })))
-  const answers = await rpc(() =>
-    client.multicall({
-      contracts: asks.map((a) => ({ address: UNISWAP[chain].quoter, abi: quoterAbi, functionName: 'quoteExactInputSingle' as const, args: [{ ...a, sqrtPriceLimitX96: 0n }] as const })),
-      // A fee tier without a pool reverts.
-      allowFailure: true,
-      batchSize: BATCH_BYTES,
-    }),
+  const answers = await rpc(async () =>
+    answered(
+      await client.multicall({
+        contracts: asks.map((a) => ({ address: UNISWAP[chain].quoter, abi: quoterAbi, functionName: 'quoteExactInputSingle' as const, args: [{ ...a, sqrtPriceLimitX96: 0n }] as const })),
+        // A fee tier without a pool reverts.
+        allowFailure: true,
+        batchSize: BATCH_BYTES,
+      }),
+    ),
   )
   return legs.map((_leg, i) => {
     let best: Quoted | undefined
@@ -152,8 +154,8 @@ async function bestV3(network: Network, trade: Leg, hubs: readonly Address[]): P
 
 async function bestV2({ client }: Network, router: Address, { tokenIn, tokenOut, amountIn }: Leg, hubs: readonly Address[]): Promise<Found | undefined> {
   const paths = [[tokenIn, tokenOut], ...hubs.map((hub) => [tokenIn, hub, tokenOut])]
-  const answers = await rpc(() =>
-    client.multicall({ contracts: paths.map((path) => ({ address: router, abi: v2RouterAbi, functionName: 'getAmountsOut' as const, args: [amountIn, path] as const })), allowFailure: true, batchSize: BATCH_BYTES }),
+  const answers = await rpc(async () =>
+    answered(await client.multicall({ contracts: paths.map((path) => ({ address: router, abi: v2RouterAbi, functionName: 'getAmountsOut' as const, args: [amountIn, path] as const })), allowFailure: true, batchSize: BATCH_BYTES })),
   )
   return most(
     paths.flatMap((tokens, i): Found[] => {

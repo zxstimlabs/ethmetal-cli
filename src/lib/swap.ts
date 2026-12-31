@@ -282,7 +282,19 @@ async function withAllowances({ client }: Network, { from, tokenIn, amountIn }: 
   })
 }
 
-/** Quotes from every source, best first. Fails with NO_ROUTE, saying why, only when no source has one. */
+type Answer = { offers: Offer[]; status: SourceStatus; error?: unknown }
+
+/** What a source offers, or how it went when it offers nothing. */
+async function ask(source: string, quoting: Promise<Offer[]>): Promise<Answer> {
+  try {
+    const offers = await quoting
+    return { offers, status: offers.length ? { source, status: 'ok', message: null } : { source, status: 'no-route', message: 'No aggregator returned a route' } }
+  } catch (error) {
+    return { offers: [], status: sourceStatus(source, error), error }
+  }
+}
+
+/** Quotes from every source, best first. Fails, saying why, only when no source has one: with NO_ROUTE when they all said so, or else as the one that failed did. */
 export async function getSwapQuote(request: QuoteRequest): Promise<SwapQuote> {
   const { chain, rpcUrl } = request
   const from = await ownerAddress(request.from, chain, rpcUrl)
@@ -303,15 +315,7 @@ export async function getSwapQuote(request: QuoteRequest): Promise<SwapQuote> {
   const amount = formatUnits(amountIn, tokenIn.decimals)
 
   report(`Getting quotes for ${amount} ${tokenIn.symbol} to ${tokenOut.symbol}…`)
-  const ask = async (source: string, quoting: Promise<Offer[]>): Promise<{ offers: Offer[]; status: SourceStatus }> => {
-    try {
-      const offers = await quoting
-      return { offers, status: offers.length ? { source, status: 'ok', message: null } : { source, status: 'no-route', message: 'No aggregator returned a route' } }
-    } catch (error) {
-      return { offers: [], status: sourceStatus(source, error) }
-    }
-  }
-  const skipped: { offers: Offer[]; status: SourceStatus } = {
+  const skipped: Answer = {
     offers: [],
     status: { source: 'aggregators', status: 'skipped', message: 'The ETHmetal API is not set: `ethmetal settings api <url>` adds KyberSwap, 0x and Uniswap\'s own router' },
   }
@@ -325,7 +329,11 @@ export async function getSwapQuote(request: QuoteRequest): Promise<SwapQuote> {
   const [best] = routes
   if (!best) {
     const why = sources.filter((s) => s.status !== 'ok').map((s) => `${s.source}: ${s.message}`)
-    throw new AppError('NO_ROUTE', `No route for ${amount} ${tokenIn.symbol} to ${tokenOut.symbol} (${why.join('; ')})`)
+    const what = `${amount} ${tokenIn.symbol} to ${tokenOut.symbol} (${why.join('; ')})`
+    // A source that failed may have one: that isn't the same as there being none.
+    const failed = answers.find((a) => a.status.status === 'failed')?.error
+    if (failed instanceof AppError) throw new AppError(failed.code, `Couldn't find out whether there's a route for ${what}`, { retryable: failed.retryable })
+    throw new AppError('NO_ROUTE', `No route for ${what}`)
   }
   return {
     chain,

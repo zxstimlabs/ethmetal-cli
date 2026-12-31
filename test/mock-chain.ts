@@ -100,6 +100,7 @@ export function mockChain({
   etherPrice,
   pools = [],
   logs = 'refused',
+  slowFor = () => false,
 }: {
   chainId?: number
   balances?: Record<string, bigint>
@@ -121,6 +122,8 @@ export function mockChain({
   /** Pools Uniswap's quoter and router swap in. Without any, neither is deployed. */
   pools?: MockPool[]
   logs?: MockLogs
+  /** Calls the server gives up on, by their calldata: a node too slow for them, while it answers the rest. */
+  slowFor?: (data: string) => boolean
 } = {}) {
   type State = {
     eth: Map<string, bigint>
@@ -508,6 +511,7 @@ export function mockChain({
       case 'eth_estimateGas': {
         const tx = CallRequest.parse(params[0])
         const data = tx.data ?? tx.input ?? '0x'
+        if (slowFor(data.toLowerCase())) throw new RpcFailure(-32603, 'request timed out')
         const from = tx.from ?? '0x0000000000000000000000000000000000000000'
         const scratch = copy()
         const result = call(scratch, tx.to ?? '', data, from, tx.value ? BigInt(tx.value) : 0n)

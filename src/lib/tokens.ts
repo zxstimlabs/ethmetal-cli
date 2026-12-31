@@ -5,7 +5,7 @@ import tokenList from '../data/token-list.json'
 import { type ChainName, chains } from './chains'
 import { CHECKED_TOKENS } from './checked-tokens'
 import { AppError } from './errors'
-import { connect, rpc } from './network'
+import { answered, connect, rpc } from './network'
 import { plainText } from './plain-text'
 import { report } from './progress'
 import { readDoc, transact, writeDoc } from './store'
@@ -130,15 +130,17 @@ export async function lookupToken(chain: ChainName, input: string, rpcUrl?: stri
   const contract = checkAddress(input)
   const { client, chainId } = await connect(chain, rpcUrl)
   report("Reading the token's name, symbol and decimals…")
-  const [name, symbol, decimals] = await rpc(() =>
-    client.multicall({
-      contracts: [
-        { address: contract, abi: erc20Abi, functionName: 'name' },
-        { address: contract, abi: erc20Abi, functionName: 'symbol' },
-        { address: contract, abi: erc20Abi, functionName: 'decimals' },
-      ],
-      allowFailure: true,
-    }),
+  const [name, symbol, decimals] = await rpc(async () =>
+    answered(
+      await client.multicall({
+        contracts: [
+          { address: contract, abi: erc20Abi, functionName: 'name' },
+          { address: contract, abi: erc20Abi, functionName: 'symbol' },
+          { address: contract, abi: erc20Abi, functionName: 'decimals' },
+        ],
+        allowFailure: true,
+      }),
+    ),
   )
   if (symbol.status !== 'success' || decimals.status !== 'success') {
     throw new AppError('NOT_FOUND', `${contract} doesn't answer as a token (ERC-20) on ${chain}`, { hint: 'Check the address and the chain.' })
@@ -167,14 +169,16 @@ export async function lookupNft(chain: ChainName, input: string, rpcUrl?: string
   const contract = checkAddress(input)
   const { client, chainId } = await connect(chain, rpcUrl)
   report("Reading the collection's name and symbol…")
-  const [name, symbol] = await rpc(() =>
-    client.multicall({
-      contracts: [
-        { address: contract, abi: erc721Abi, functionName: 'name' },
-        { address: contract, abi: erc721Abi, functionName: 'symbol' },
-      ],
-      allowFailure: true,
-    }),
+  const [name, symbol] = await rpc(async () =>
+    answered(
+      await client.multicall({
+        contracts: [
+          { address: contract, abi: erc721Abi, functionName: 'name' },
+          { address: contract, abi: erc721Abi, functionName: 'symbol' },
+        ],
+        allowFailure: true,
+      }),
+    ),
   )
   if (name.status !== 'success' || symbol.status !== 'success') {
     throw new AppError('NOT_FOUND', `${contract} doesn't answer as an NFT collection (ERC-721) on ${chain}`, { hint: 'Check the address and the chain.' })

@@ -1,7 +1,7 @@
 import { type Address, erc20Abi, erc721Abi, formatUnits, parseAbi } from 'viem'
 import { ownerAddress, resolveAddress } from './account'
 import { type ChainName, chains } from './chains'
-import { connect, rpc } from './network'
+import { answered, connect, rpc } from './network'
 import { getPrices, usdValue } from './prices'
 import { report } from './progress'
 import { balanceOf } from './spend'
@@ -194,7 +194,7 @@ export async function getNftHoldings({ owner, chain, rpcUrl }: { owner: Address;
     })),
   )
   if (idCalls.length) report(`Reading the ids of ${idCalls.length} NFTs…`)
-  const ids = idCalls.length ? await rpc(() => client.multicall({ contracts: idCalls, allowFailure: true })) : []
+  const ids = idCalls.length ? await rpc(async () => answered(await client.multicall({ contracts: idCalls, allowFailure: true }))) : []
 
   let offset = 0
   return holdings

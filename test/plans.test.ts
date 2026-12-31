@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { decodeFunctionData, erc20Abi, erc721Abi, getAddress, type Hex, hexToString, maxUint256, parseEther, parseTransaction } from 'viem'
+import { decodeFunctionData, erc20Abi, erc721Abi, getAddress, type Hex, hexToString, maxUint256, parseEther, parseTransaction, toFunctionSelector } from 'viem'
 import { BatchDistributorAbi } from '../src/lib/abis/batch-distributor-abi'
 import { setAccount } from '../src/lib/account'
 import { buildRevoke, buildRevokeAll, getApprovals, knownSpenders, PERMIT2, unreadApprovals } from '../src/lib/approvals'
@@ -10,11 +10,11 @@ import { getHoldings } from '../src/lib/holdings'
 import { setRpc, setTokenPricesOn } from '../src/lib/settings'
 import { buildNftSend, buildSend } from '../src/lib/send'
 import { buildSwap, findRoute, getSwapQuote, ZROUTER } from '../src/lib/swap'
-import { findToken } from '../src/lib/tokens'
+import { findNft, findToken } from '../src/lib/tokens'
 import { impactBps, swapRouterAbi, UNISWAP, uniswapCall, v3Path } from '../src/lib/uniswap'
 import { ALICE, appError, BOB, errorCode, expectValue, SLOW_TEST_MS, USDC, useTempHome, VITALIK, WETH } from './helpers'
 import { stringContaining } from './matchers'
-import { mockChain, type MockLogs } from './mock-chain'
+import { mockChain, type MockLogs, type MockPool } from './mock-chain'
 import { llama, stopAll } from './portfolio-chains'
 
 useTempHome()
@@ -22,6 +22,8 @@ setDefaultTimeout(SLOW_TEST_MS)
 
 const BAYC = '0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D'
 const FEE = parseEther('0.001')
+/** A batch of reads (Multicall3's aggregate3) that has this in it: an address or a function's selector. */
+const batchWith = (part: string) => (data: string) => data.startsWith('0x82ad56cb') && data.includes(part.toLowerCase().replace(/^0x/, ''))
 
 let chain: ReturnType<typeof mockChain> | undefined
 afterEach(async () => {
@@ -81,6 +83,19 @@ describe('balances', () => {
     const at = start()
     const held = await getNftHoldings({ owner: VITALIK, ...at })
     expect(held.map((c) => [c.symbol, c.tokenIds])).toEqual([['BAYC', ['7', '8']]])
+  })
+
+  test("aren't said to be something else when the server is too slow to say", async () => {
+    const unlisted = { token: '0x1111111111111111111111111111111111111111', nft: '0x2222222222222222222222222222222222222222' }
+    const slow = start({ slowFor: batchWith(toFunctionSelector('symbol()')) })
+    expect(await appError(findToken('ethereum', unlisted.token, slow.rpcUrl))).toMatchObject({ code: 'RPC_ERROR', retryable: true })
+    expect(await appError(findNft('ethereum', unlisted.nft, slow.rpcUrl))).toMatchObject({ code: 'RPC_ERROR', retryable: true })
+    await chain?.stop()
+    const ids = start({ slowFor: batchWith(toFunctionSelector('tokenOfOwnerByIndex(address,uint256)')) })
+    expect(await errorCode(getNftHoldings({ owner: VITALIK, ...ids }))).toBe('RPC_ERROR')
+    // One that answers and isn't a token is still told apart.
+    await chain?.stop()
+    expect(await errorCode(findToken('ethereum', unlisted.token, start().rpcUrl))).toBe('NOT_FOUND')
   })
 
   test('that do not answer are named, never dropped or shown as zero', async () => {
@@ -383,6 +398,22 @@ describe('a swap', () => {
     expect(() => uniswapCall('ethereum', { version: 'V2', tokens: [], fees: [], amountOut: 1n, priceImpactBps: null }, { tokenIn: WETH, tokenOut: USDC, amountIn: 1n, minOut: 1n, recipient: VITALIK, deadline: 1n })).toThrow('at least two tokens')
   })
 
+  test("a server too slow for the quotes isn't taken for one without pools", async () => {
+    const pools: MockPool[] = [{ version: 'V3', fee: 500, tokens: [WETH, USDC], reserves: [10_000n * ETHER, 20_000_000n * M] }]
+    const ask = { from: VITALIK, tokenIn: 'ETH', tokenOut: 'USDC', amount: '1' }
+    const slow = start({ pools, slowFor: batchWith(UNISWAP.ethereum.quoter) })
+    const error = await appError(getSwapQuote({ ...slow, ...ask }))
+    expect(error).toMatchObject({ code: 'RPC_ERROR', retryable: true })
+    expect(error.message).not.toContain('no pool')
+
+    await chain?.stop()
+    // V2's answer alone could be a worse price than V3's: Uniswap is named as failed, and the other source still counts.
+    const half = start({ pools: [...pools, { version: 'V2', fee: 3_000, tokens: [WETH, USDC], reserves: [10n * ETHER, 20_000n * M] }], quote: { amountOut: 1_500n * M }, slowFor: batchWith(UNISWAP.ethereum.quoter) })
+    const quote = await getSwapQuote({ ...half, ...ask })
+    expect(quote.routes.map((r) => r.aggregator)).toEqual(['zFi'])
+    expect(quote.sources).toContainEqual({ source: 'Uniswap', status: 'failed', message: stringContaining('timed out') })
+  })
+
   test('says when no source has a route', async () => {
     const at = start({ quote: { amountOut: 0n } })
     expect(await errorCode(getSwapQuote({ ...at, from: VITALIK, tokenIn: 'ETH', tokenOut: 'USDC', amount: '1' }))).toBe('NO_ROUTE')
@@ -475,6 +506,11 @@ describe('approvals', () => {
     ])
     expect(plan.transactions.map((t) => t.nonce)).toEqual([7, 8])
     expect(await errorCode(buildRevoke({ ...at, from: VITALIK, targets: [{ token: WETH, spender: ZROUTER }] }))).toBe('NOT_FOUND')
+  })
+
+  test("aren't taken for gone when the server is too slow to say", async () => {
+    const slow = start({ slowFor: batchWith(toFunctionSelector('allowance(address,address)')) })
+    expect(await appError(buildRevoke({ ...slow, from: VITALIK, targets: [{ token: USDC, spender: ZROUTER }] }))).toMatchObject({ code: 'RPC_ERROR', retryable: true })
   })
 
   test('can all be revoked, or only the unlimited ones', async () => {

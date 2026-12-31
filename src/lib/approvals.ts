@@ -5,7 +5,7 @@ import { BATCH_DISTRIBUTOR } from './batch'
 import { type ChainName } from './chains'
 import { AppError } from './errors'
 import { count, someOf } from './explain'
-import { connect, type Network, rpc } from './network'
+import { answered, connect, type Network, rpc } from './network'
 import { type Call, type Plan, preparePlan } from './plan'
 import { plainText } from './plain-text'
 import { report } from './progress'
@@ -280,15 +280,17 @@ export async function buildRevoke(request: RevokeRequest): Promise<Plan> {
   const network = await connect(chain, rpcUrl)
   const targets = request.targets.map((t) => ({ token: checkAddress(t.token), spender: checkAddress(t.spender), kind: t.kind }))
   report(`Checking ${targets.length === 1 ? 'the approval' : `${targets.length} approvals`}…`)
-  const checks = await rpc(() =>
-    network.client.multicall({
-      contracts: targets.flatMap((t) => [
-        { address: t.token, abi: erc20Abi, functionName: 'allowance' as const, args: [from.address, t.spender] as const },
-        { address: t.token, abi: erc721Abi, functionName: 'isApprovedForAll' as const, args: [from.address, t.spender] as const },
-        { address: t.token, abi: erc20Abi, functionName: 'symbol' as const },
-      ]),
-      allowFailure: true,
-    }),
+  const checks = await rpc(async () =>
+    answered(
+      await network.client.multicall({
+        contracts: targets.flatMap((t) => [
+          { address: t.token, abi: erc20Abi, functionName: 'allowance' as const, args: [from.address, t.spender] as const },
+          { address: t.token, abi: erc721Abi, functionName: 'isApprovedForAll' as const, args: [from.address, t.spender] as const },
+          { address: t.token, abi: erc20Abi, functionName: 'symbol' as const },
+        ]),
+        allowFailure: true,
+      }),
+    ),
   )
   const calls = targets.map((t, i) => {
     const [allowance, all, symbol] = [checks[i * 3], checks[i * 3 + 1], checks[i * 3 + 2]]
