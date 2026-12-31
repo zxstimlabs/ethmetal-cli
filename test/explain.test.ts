@@ -4,7 +4,7 @@ import { maxUint256, parseEther } from 'viem'
 import cli from '../src/cli'
 import { isExplained, shellWord } from '../src/commands/explain'
 import { PERMIT2 } from '../src/lib/approvals'
-import { andList, columns, count, someOf, utc } from '../src/lib/explain'
+import { andList, columns, count, someOf, utc, when } from '../src/lib/explain'
 import { setRpc } from '../src/lib/settings'
 import { ZROUTER } from '../src/lib/swap'
 import { ALICE, BOB, readCli, runCli, SLOW_TEST_MS, USDC, useTempHome, VITALIK } from './helpers'
@@ -116,7 +116,8 @@ describe('words for people', () => {
     expect(columns([['1', 'x'], ['20', 'y']], { right: [0] })).toBe('   1  x\n  20  y')
   })
 
-  test('a moment on the chain is told in UTC', () => {
+  test('a moment on the chain is told in UTC, any other on this clock, with the same month names on every system', () => {
     expect(utc(1_663_224_179)).toBe('15 Sep 2022, 06:42:59 UTC')
+    expect(when(new Date(2026, 8, 7, 9, 5).getTime() / 1000)).toBe('7 Sep 2026, 09:05')
   })
 })

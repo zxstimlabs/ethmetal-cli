@@ -16,21 +16,20 @@ export function someOf(items: readonly string[]): string {
   return items.length <= 4 ? andList(items) : `${items.slice(0, 3).join(', ')} and ${items.length - 3} more`
 }
 
-const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
-const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
+// Written here rather than by Intl, whose month names differ between systems: "Sep" on macOS, "Sept" on Linux.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const two = (n: number) => String(n).padStart(2, '0')
 
 /** A time in Unix seconds on this computer's clock: "27 Dec 2026, 14:05". */
 export function when(seconds: number): string {
   const date = new Date(seconds * 1000)
-  return `${day.format(date)}, ${time.format(date)}`
+  return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}, ${two(date.getHours())}:${two(date.getMinutes())}`
 }
-
-const utcDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 
 /** A time in Unix seconds in UTC, to the second: "15 Sep 2022, 06:42:59 UTC". For a moment on the chain, the same for everyone. */
 export function utc(seconds: number): string {
   const date = new Date(seconds * 1000)
-  return `${utcDay.format(date)}, ${date.toISOString().slice(11, 19)} UTC`
+  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}, ${date.toISOString().slice(11, 19)} UTC`
 }
 
 /** Lines of columns, padded to line up: for lists a person reads. `right` lists the columns that line up on the right: numbers. */
