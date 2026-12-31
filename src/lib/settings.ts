@@ -13,6 +13,8 @@ import { readDoc, transact, writeDoc } from './store'
  *   app's impersonator connects as any address without its key.
  * - `chain`: the chain commands and the UI use by default.
  * - `rpcs`: a custom RPC per chain, instead of zxstim-rpc.
+ * - `publicServers`: whether public servers answer when rpc.zxstim.com doesn't. On unless turned off.
+ * - `tokenPrices`: whether tokens are priced (by DefiLlama). On unless turned off.
  * - `apiUrl`: the ETHmetal API (the web app's VITE_UNITMETAL_API_URL), for
  *   off-chain swap aggregators and token prices. Without it, swaps quote
  *   on-chain through zFi only, and balances have no prices.
@@ -22,6 +24,8 @@ export const SettingsSchema = z.object({
   account: z.string().optional(),
   chain: z.enum(chainNames).optional(),
   rpcs: z.partialRecord(z.enum(chainNames), z.string()).optional(),
+  publicServers: z.boolean().optional(),
+  tokenPrices: z.boolean().optional(),
   apiUrl: z.string().optional(),
   ui: z.enum(['app', 'menu']).optional(),
 })
@@ -53,6 +57,28 @@ export function setDefaultChain(chain: ChainName): Settings {
 export function setInteractiveMode(ui: InteractiveMode): Settings {
   return updateSettings((s) => ({ ...s, ui }))
 }
+
+/** Whether public servers are asked when rpc.zxstim.com doesn't answer. Your own server is always used alone. */
+export function setPublicServersOn(publicServers: boolean): Settings {
+  return updateSettings((s) => ({ ...s, publicServers }))
+}
+
+/** Whether tokens are priced. ETH always is, from Uniswap's pools. */
+export function setTokenPricesOn(tokenPrices: boolean): Settings {
+  return updateSettings((s) => ({ ...s, tokenPrices }))
+}
+
+/** What turning token prices on or off means, in words. */
+export const tokenPricesText = (on: boolean): string =>
+  on
+    ? 'Token prices are on: DefiLlama is asked what the tokens you hold are worth. It gets their contracts, never your addresses.'
+    : "Token prices are off: tokens have no value, and the portfolio's total says it leaves them out. ETH keeps its price, from Uniswap's pools."
+
+/** What turning public servers on or off means, in words. */
+export const publicServersText = (on: boolean): string =>
+  on
+    ? "Public servers are on: they're asked when rpc.zxstim.com doesn't answer. A chain with your own server asks only that one."
+    : 'Public servers are off: only rpc.zxstim.com is asked, or your own server where you set one.'
 
 /** The account commands act as by default, or undefined when none is set. */
 export function savedAccount(): string | undefined {
@@ -99,11 +125,11 @@ export async function setRpc(chain: ChainName, url: string): Promise<string> {
   try {
     actual = await createPublicClient({ transport: http(clean, { retryCount: 0, timeout: 10_000 }) }).getChainId()
   } catch {
-    throw new AppError('RPC_ERROR', `${clean} didn't answer`, { retryable: true, hint: 'Check the URL.' })
+    throw new AppError('RPC_ERROR', `${hostOf(clean)} didn't answer`, { retryable: true, hint: 'Check the URL.' })
   }
   if (actual !== chains[chain].id) {
     const other = chainList.find((c) => c.id === actual)?.name ?? `chain ${actual}`
-    throw new AppError('CHAIN_MISMATCH', `That RPC is for ${other}, not ${chain}`, { hint: `Check the URL, or set it for ${other} instead.` })
+    throw new AppError('CHAIN_MISMATCH', `${hostOf(clean)} is on ${other}, not ${chain}`, { hint: `Check the URL, or set it for ${other} instead.` })
   }
   updateSettings((s) => ({ ...s, rpcs: { ...s.rpcs, [chain]: clean } }))
   return clean

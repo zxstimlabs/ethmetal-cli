@@ -67,6 +67,13 @@ const BUILTINS = new Set(['completions', 'mcp', 'skills'])
 /** The overview: every other top-level command, by what it's for. */
 export const SECTIONS: { title: string; commands: [name: string, summary: string][] }[] = [
   {
+    title: 'Wallets and portfolio',
+    commands: [
+      ['portfolio', 'What they hold, added up in dollars: by asset, wallet and chain'],
+      ['wallets', 'The addresses you follow, each with a label: add, rename, reorder, remove'],
+    ],
+  },
+  {
     title: 'Account',
     commands: [['account', 'The address ethmetal acts as, view-only: no key needed']],
   },

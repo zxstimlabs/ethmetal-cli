@@ -17,6 +17,8 @@ import {
 import { BatchDistributorAbi } from '../src/lib/abis/batch-distributor-abi'
 import { ZQUOTER_ABI } from '../src/lib/abis/zquoter-abi'
 import { BATCH_DISTRIBUTOR } from '../src/lib/batch'
+import { multicall1Abi, uniswapV1ExchangeAbi, uniswapV1FactoryAbi, uniswapV2FactoryAbi, uniswapV2PairAbi, uniswapV3FactoryAbi, uniswapV3PoolAbi } from '../src/lib/eth-price/abis'
+import { MULTICALL1, UNISWAP_V1_FACTORY, UNISWAP_V1_USDC_ETH, UNISWAP_V2_FACTORY, UNISWAP_V2_USDC_WETH, UNISWAP_V3_FACTORY, UNISWAP_V3_USDC_WETH_005, USDC, WETH } from '../src/lib/eth-price/constants'
 import { ZQUOTER, ZROUTER } from '../src/lib/swap'
 
 // A tiny in-memory chain behind a JSON-RPC server: enough for viem to read
@@ -29,12 +31,14 @@ import { ZQUOTER, ZROUTER } from '../src/lib/swap'
 const MULTICALL3 = '0xca11bde05977b3631167028862be2a173976ca11'
 const enumerableAbi = parseAbi(['function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)'])
 
-export type MockToken = { name: string; symbol: string; decimals: number; balances: Record<string, bigint>; allowances?: Record<string, bigint> }
+/** `broken` makes balanceOf fail, as a paused or destroyed contract's does. */
+export type MockToken = { broken?: boolean; name: string; symbol: string; decimals: number; balances: Record<string, bigint>; allowances?: Record<string, bigint> }
 export type MockNft = { name: string; symbol: string; owners: Record<string, string>; enumerable?: boolean; approvedForAll?: string[] }
 /** What zQuoter answers: the output for any swap, and the AMM it says it went through. */
 export type MockQuote = { amountOut: bigint; source?: number; twoHop?: boolean }
 
 const lower = (a: string) => a.toLowerCase()
+const UNISWAP = new Set([MULTICALL1, UNISWAP_V1_FACTORY, UNISWAP_V2_FACTORY, UNISWAP_V3_FACTORY, UNISWAP_V1_USDC_ETH.address, UNISWAP_V2_USDC_WETH.address, UNISWAP_V3_USDC_WETH_005.address].map(lower))
 const hex = z.templateLiteral(['0x', z.string()])
 const RpcRequest = z.object({ id: z.number(), method: z.string(), params: z.array(z.unknown()).optional() })
 const CallRequest = z.object({ to: z.string().nullish(), from: z.string().nullish(), data: hex.nullish(), input: hex.nullish(), value: hex.nullish() })
@@ -59,6 +63,7 @@ export function mockChain({
   distributorFee = 1_000_000_000_000_000n,
   quote,
   contracts = {},
+  etherPrice,
 }: {
   chainId?: number
   balances?: Record<string, bigint>
@@ -75,6 +80,8 @@ export function mockChain({
    * anything with data, and can't receive NFTs by safeTransferFrom.
    */
   contracts?: Record<string, Hex>
+  /** Whole dollars for one ether in Uniswap's v2 pool. Without it, there are no pools. Needs USDC among the tokens. */
+  etherPrice?: bigint
 } = {}) {
   type State = {
     eth: Map<string, bigint>
@@ -111,6 +118,39 @@ export function mockChain({
       tokens: new Map([...state.tokens].map(([a, t]) => [a, { meta: t.meta, balances: new Map(t.balances), allowances: new Map(t.allowances) }])),
       nfts: new Map([...state.nfts].map(([a, n]) => [a, { meta: n.meta, owners: new Map(n.owners), approved: new Set(n.approved) }])),
     }
+  }
+
+  /** Uniswap's factories and pools, and the multicall that reads them: v3's pool is empty, so v2's price counts. */
+  function uniswap(target: string, data: Hex, inner: (to: string, data: Hex) => Hex): Hex | undefined {
+    if (target === lower(MULTICALL1)) {
+      const { functionName, args } = decodeFunctionData({ abi: multicall1Abi, data })
+      if (functionName === 'getCurrentBlockTimestamp') return encodeFunctionResult({ abi: multicall1Abi, functionName, result: 1_700_000_000n + block })
+      if (functionName === 'getEthBalance') return encodeFunctionResult({ abi: multicall1Abi, functionName, result: 0n })
+      return encodeFunctionResult({ abi: multicall1Abi, functionName, result: [block, args[0].map((c) => inner(c.target, c.callData))] })
+    }
+    if (target === lower(UNISWAP_V3_FACTORY)) return encodeFunctionResult({ abi: uniswapV3FactoryAbi, functionName: 'getPool', result: UNISWAP_V3_USDC_WETH_005.address })
+    if (target === lower(UNISWAP_V2_FACTORY)) return encodeFunctionResult({ abi: uniswapV2FactoryAbi, functionName: 'getPair', result: UNISWAP_V2_USDC_WETH.address })
+    if (target === lower(UNISWAP_V1_FACTORY)) return encodeFunctionResult({ abi: uniswapV1FactoryAbi, functionName: 'getExchange', result: UNISWAP_V1_USDC_ETH.address })
+    if (target === lower(UNISWAP_V3_USDC_WETH_005.address)) {
+      const { functionName } = decodeFunctionData({ abi: uniswapV3PoolAbi, data })
+      if (functionName === 'token0') return encodeFunctionResult({ abi: uniswapV3PoolAbi, functionName, result: USDC })
+      if (functionName === 'token1') return encodeFunctionResult({ abi: uniswapV3PoolAbi, functionName, result: WETH })
+      if (functionName === 'fee') return encodeFunctionResult({ abi: uniswapV3PoolAbi, functionName, result: 500 })
+      if (functionName === 'liquidity') return encodeFunctionResult({ abi: uniswapV3PoolAbi, functionName, result: 0n })
+      if (functionName === 'slot0') return encodeFunctionResult({ abi: uniswapV3PoolAbi, functionName, result: [1n, 0, 0, 0, 0, 0, true] })
+    }
+    if (target === lower(UNISWAP_V2_USDC_WETH.address)) {
+      const { functionName } = decodeFunctionData({ abi: uniswapV2PairAbi, data })
+      if (functionName === 'token0') return encodeFunctionResult({ abi: uniswapV2PairAbi, functionName, result: USDC })
+      if (functionName === 'token1') return encodeFunctionResult({ abi: uniswapV2PairAbi, functionName, result: WETH })
+      if (functionName === 'getReserves') return encodeFunctionResult({ abi: uniswapV2PairAbi, functionName, result: [(etherPrice ?? 0n) * 1_000_000_000n, 1_000n * 10n ** 18n, 0] })
+    }
+    if (target === lower(UNISWAP_V1_USDC_ETH.address)) {
+      const { functionName } = decodeFunctionData({ abi: uniswapV1ExchangeAbi, data })
+      if (functionName === 'tokenAddress') return encodeFunctionResult({ abi: uniswapV1ExchangeAbi, functionName, result: USDC })
+      if (functionName === 'factoryAddress') return encodeFunctionResult({ abi: uniswapV1ExchangeAbi, functionName, result: UNISWAP_V1_FACTORY })
+    }
+    return undefined
   }
 
   const otherCode = new Map(Object.entries(contracts).map(([a, code]) => [lower(a), code]))
@@ -160,12 +200,14 @@ export function mockChain({
   function call(s: State, to: string, data: Hex, from: string, value: bigint): Hex {
     const target = lower(to)
     if (value > 0n) pay(s, from, to, value)
-    if (data === '0x' || !isContract(to)) return '0x'
+    if (data === '0x' || !(isContract(to) || UNISWAP.has(target))) return '0x'
     // A contract with no functions the mock knows: a revert without a reason, as a real one gives.
     if (otherCode.has(target)) throw new RpcFailure(3, 'execution reverted')
 
     if (target === MULTICALL3) {
-      const { args } = decodeFunctionData({ abi: multicall3Abi, data })
+      const { functionName, args } = decodeFunctionData({ abi: multicall3Abi, data })
+      if (functionName === 'getEthBalance') return encodeFunctionResult({ abi: multicall3Abi, functionName, result: s.eth.get(lower(args[0])) ?? 0n })
+      if (functionName === 'getCurrentBlockTimestamp') return encodeFunctionResult({ abi: multicall3Abi, functionName, result: 1_700_000_000n + block })
       const [list] = args
       if (!Array.isArray(list)) throw revert('multicall3: only aggregate3')
       const results = z.array(z.object({ target: z.string(), callData: hex })).parse(list).map((c) => {
@@ -178,11 +220,17 @@ export function mockChain({
       return encodeFunctionResult({ abi: multicall3Abi, functionName: 'aggregate3', result: results })
     }
 
+    if (etherPrice !== undefined) {
+      const poolAnswer = uniswap(target, data, (address, inner) => call(s, address, inner, MULTICALL1, 0n))
+      if (poolAnswer) return poolAnswer
+    }
+
     const token = s.tokens.get(target)
     if (token) {
       const decoded = decodeFunctionData({ abi: erc20Abi, data })
       switch (decoded.functionName) {
         case 'balanceOf':
+          if (token.meta.broken) throw revert('paused')
           return encodeFunctionResult({ abi: erc20Abi, functionName: 'balanceOf', result: token.balances.get(lower(decoded.args[0])) ?? 0n })
         case 'allowance':
           return encodeFunctionResult({ abi: erc20Abi, functionName: 'allowance', result: token.allowances.get(`${lower(decoded.args[0])}:${lower(decoded.args[1])}`) ?? 0n })

@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { stripVTControlCharacters } from 'node:util'
 import { render } from 'ink-testing-library'
 import { maxUint256, parseEther } from 'viem'
@@ -8,11 +8,13 @@ import { ZROUTER } from '../src/lib/swap'
 import { App } from '../src/tui/App'
 import { ALICE, SCREEN_WAIT_MS, SLOW_TEST_MS, USDC, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
+import { startWallets, stopAll } from './portfolio-chains'
 
 // Every test here drives the app through a whole flow.
 setDefaultTimeout(SLOW_TEST_MS)
 
 useTempHome()
+afterEach(stopAll)
 
 const tick = (ms = 60) => new Promise((resolve) => setTimeout(resolve, ms))
 const ENTER = '\r'
@@ -28,6 +30,11 @@ async function renderApp(columns = 100, extra: Parameters<typeof mockChain>[0] =
     ...extra,
   })
   await setRpc('ethereum', chain.url)
+  return drive(columns, () => chain.stop())
+}
+
+/** Renders the app, with ways to press keys and read the screen. */
+async function drive(columns: number, stop: () => unknown = () => {}) {
   const instance = render(<App />)
   // ink-testing-library reports no rows, which makes Ink fall back to the real terminal's size.
   Object.defineProperty(instance.stdout, 'columns', { value: columns, configurable: true })
@@ -54,19 +61,90 @@ async function renderApp(columns = 100, extra: Parameters<typeof mockChain>[0] =
     waitFor,
     done: async () => {
       instance.unmount()
-      await chain.stop()
+      await stop()
     },
   }
 }
 
+describe('the portfolio in the app', () => {
+  test('starts on Wallets when there are none, and adds one', async () => {
+    const app = await renderApp()
+    try {
+      await app.waitFor('No wallets yet. Press a')
+      await app.press('a', VITALIK, ENTER, 'Main', ENTER)
+      await app.waitFor('Added Main')
+      expect(app.frame()).toContain(VITALIK)
+    } finally {
+      await app.done()
+    }
+  })
+
+  test('shows every wallet together, one at a time, and where an asset is', async () => {
+    const mocks = await startWallets()
+    const app = await drive(120)
+    try {
+      await app.waitFor('$10,500.00')
+      expect(app.frame()).toContain('All 2 wallets')
+      expect(app.frame()).toMatch(/ETH 4 +\$8,000\.00 +76\.2%/)
+      expect(app.frame()).toMatch(/Savings +\$5,000\.00 47\.6%/)
+      const asked = mocks.base.calls.length
+      await app.press('\u001B[C')
+      await app.waitFor('$5,500.00 ·')
+      // One wallet is worked out from what was read: nothing is asked again.
+      expect(mocks.base.calls.length).toBe(asked)
+      await app.press(ENTER)
+      await app.waitFor('Main on Ethereum: 2 ETH · $4,000.00')
+      await app.press(ESC)
+      await app.waitFor('‹ Main ›')
+    } finally {
+      await app.done()
+    }
+  })
+
+  test('says what is missing, and shows no zero for it', async () => {
+    await startWallets({ down: ['base'] })
+    const app = await drive(120)
+    try {
+      await app.waitFor("! Base couldn't be read.")
+      expect(app.frame()).toContain('$8,000.00 incomplete')
+      expect(app.frame()).toContain('Base unknown')
+    } finally {
+      await app.done()
+    }
+  })
+
+  test('renames, reorders and removes a wallet, and acts as one', async () => {
+    await startWallets()
+    const app = await drive(60)
+    try {
+      await app.press(TAB)
+      await app.waitFor('Savings')
+      await app.press('J')
+      await app.waitFor('Savings')
+      expect(app.frame().indexOf('Savings')).toBeLessThan(app.frame().indexOf('Main'))
+      await app.press(ENTER)
+      await app.waitFor('Acting as Main')
+      await app.waitFor('Main · the account')
+      await app.press('e', ' two', ENTER)
+      await app.waitFor('Main is now called Main two')
+      await app.press('x')
+      await app.waitFor('Stop following Main two?')
+      await app.press('x')
+      await app.waitFor('Removed Main two')
+    } finally {
+      await app.done()
+    }
+  })
+})
+
 describe('the app', () => {
-  test('starts on Home with no account, and sets one', async () => {
+  test('sets the account on its page', async () => {
     const app = await renderApp()
     try {
       await app.waitFor('no account')
       expect(app.frame()).toContain('ETHmetal')
       expect(app.frame()).toContain('view-only')
-      await app.press('e', VITALIK, ENTER)
+      await app.press('2', 'e', VITALIK, ENTER)
       await app.waitFor('Set the account')
       // The balances panel loads the account's.
       await app.waitFor('10 ETH')
@@ -81,7 +159,7 @@ describe('the app', () => {
     await setAccount(VITALIK)
     const app = await renderApp()
     try {
-      await app.press('2')
+      await app.press('3')
       await app.waitFor('Amount of ETH')
       // What (ETH) → amount → to → message → from → prepare.
       await app.press(ENTER, '0.5', ENTER, ALICE, ENTER, ENTER, ENTER)
@@ -100,7 +178,7 @@ describe('the app', () => {
     await setAccount(VITALIK)
     const app = await renderApp()
     try {
-      await app.press('3')
+      await app.press('4')
       await app.waitFor('Amount to sell')
       // Amount → sell → buy → slippage → approve → from → quote.
       await app.press('1', ENTER, 'ETH', ENTER, 'USDC', ENTER, ENTER, ENTER, ENTER)
@@ -118,7 +196,7 @@ describe('the app', () => {
     await setAccount(VITALIK)
     const app = await renderApp()
     try {
-      await app.press('4')
+      await app.press('5')
       await app.waitFor('zRouter (zFi swaps)')
       expect(app.frame()).toContain('unlimited')
       await app.press(ENTER)
@@ -131,11 +209,15 @@ describe('the app', () => {
   test('changes the default chain in Settings', async () => {
     const app = await renderApp()
     try {
-      await app.press('6')
+      await app.press('7')
       await app.waitFor('Default chain')
       await app.press(ENTER)
       await app.waitFor('The default chain is arbitrum')
-      expect(app.frame()).toContain('arbitrum · rpc.zxstim.com')
+      expect(app.frame()).toContain('arbitrum · 127.0.0.1:1') // Tests have no real server (useTempHome)
+      await app.press('j', 'j', ENTER)
+      await app.waitFor('Token prices are off')
+      await app.press('j', ENTER)
+      await app.waitFor('Public servers are off')
     } finally {
       await app.done()
     }
@@ -144,7 +226,7 @@ describe('the app', () => {
   test('shows one panel at a time in a narrow terminal, and tab moves between them', async () => {
     const app = await renderApp(60)
     try {
-      await app.press('2')
+      await app.press('3')
       await app.waitFor('Amount of ETH')
       expect(app.frame()).not.toContain('Recipients')
       await app.press(TAB)
@@ -162,7 +244,7 @@ describe('the app', () => {
       await app.press('?')
       await app.waitFor('copy them as JSON')
       await app.press(ESC)
-      await app.waitFor('Account (view-only)')
+      await app.waitFor('No wallets yet')
     } finally {
       await app.done()
     }

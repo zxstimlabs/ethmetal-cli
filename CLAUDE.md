@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-ETHmetal for the terminal: a CLI port of unitmetal-web-app (`../../unitmetal-projects/unitmetal-web-app`). One Bun-compiled binary with an Ink app and clack menus for people, and an incur CLI/MCP for agents. **View-only**: it holds no keys and sends nothing; writes come out as unsigned transactions. See README.md for usage and layout.
+ETHmetal for the terminal: wallets and their portfolio, as in the Swift app (`../ethmetal-swift-app`), and the sends, swaps and approvals of unitmetal-web-app (`../../unitmetal-projects/unitmetal-web-app`). One Bun-compiled binary with an Ink app and clack menus for people, and an incur CLI/MCP for agents. **View-only**: it holds no keys and sends nothing; writes come out as unsigned transactions. See README.md for usage and layout.
 
 ## Commands
 
@@ -22,8 +22,14 @@ Use Bun only. Never run Node, npm or npx.
 - **No unsafe `as` casts.** The cast budget (`tools/lint/cast-budget.ts`) is empty: parse with a zod schema or narrow with a type guard.
 - **Logic lives in `src/lib/`.** `src/commands/` (incur), `src/tui/` (the app) and `src/menu/` (the menus) are thin layers over it, and none talks to the RPC directly. A new feature is a `lib/` function, then an incur command, then an app panel and a menu item.
 - **View-only.** ethmetal never holds or asks for a key. A write (send, batch, swap, revoke) is a `Plan` (`src/lib/plan.ts`): unsigned transactions in signing order, simulated by `estimateGas` when possible (so a send that would fail says why now), with nonce, gas, fees and the serialized EIP-1559 transaction when every field is known. A step that needs an earlier one mined first (an approval) carries `needs` and gets no gas. The account is a saved address (`account set`), like the web app's impersonator; `--from` overrides it.
+- **Wallets and the account are two things.** Wallets (`src/lib/wallets.ts`) are the addresses the portfolio adds up, any number of them. The account is the one address transactions are built from.
+- **A missing number is never zero.** What couldn't be read or priced is a `Gap` (`src/lib/portfolio.ts`): named with its reason, left out of the total, and the total says it's incomplete. Don't turn a failure into `[]`, `0` or `null` without saying so.
+- **No floating point in an amount or a value.** Use `src/lib/money.ts`: bigints, and prices as digits and a scale.
+- **Servers** (`src/lib/servers.ts`, `rpc-transport.ts`): your own alone, or rpc.zxstim.com and then the public ones. The transport batches requests, checks each server's chain, and moves to the next on failure. Errors and screens name a server's host, never its URL.
+- **Clean outside text.** Names and symbols from contracts and other servers go through `plainText()` (`src/lib/plain-text.ts`).
+- **Sentences for people, fields for agents.** A command's run is `explained(() => said(fields, text))` (`src/commands/explain.ts`). Text shared by the three modes lives in `src/lib`.
 - **No indexer.** Index Supply, which the web app used for SQL queries and approval discovery, is gone. Approvals are found on-chain (`src/lib/approvals.ts`): listed and added tokens and collections against the known spenders (zRouter, BatchDistributor, Permit2) plus any `--spender`; any other pair is revoked by naming it.
-- **The ETHmetal API is optional** (`settings api`, or `ETHMETAL_API_URL`): aggregator swap routes (`POST /swapagg/{chain}`) and USD prices (`GET /prices/{chain}`). Without it, swaps quote through zFi only and values are null. Tests never reach a real API.
+- **The ETHmetal API is optional** (`settings api`, or `ETHMETAL_API_URL`): aggregator swap routes (`POST /swapagg/{chain}`) and USD prices (`GET /prices/{chain}`). Without it, swaps quote through zFi only and values are null. Tests never reach a real API or RPC: `useTempHome` points them at a closed port.
 - **Storage is one SQLite database,** `~/.ethmetal/ethmetal.db` (`src/lib/store.ts`): JSON documents shaped like the web app's localStorage keys, each checked against a zod schema on read. Dev builds use `~/.ethmetal-dev`; `ETHMETAL_HOME` overrides both. Every read-then-write goes in one `transact()` or `updateDoc()`, whose function is synchronous: do network calls first. A schema change is a new step at the end of `MIGRATIONS`; never edit one that has shipped.
 - **Help comes from the commands.** `ethmetal help` and `--help` (`src/help.ts`) render incur's command tree: every argument and option needs a `.describe()`, and a new top-level command also goes in `SECTIONS`. `test/cli.test.ts` checks the listing.
 - **Expected failures throw `AppError`** (`src/lib/errors.ts`) with a code from `AppErrorCode`. Agents rely on the codes staying stable.

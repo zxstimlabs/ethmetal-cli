@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { clearAccount, currentAccount, ownerAddress, setAccount } from '../src/lib/account'
 import { parseAmount, parseTokenId } from '../src/lib/amounts'
 import { parseRecipients } from '../src/lib/batch'
+import { setRpcServer } from '../src/lib/chains'
 import { addContact, contactAddress, findContact, removeContact, searchContacts } from '../src/lib/contacts'
 import { usdValue } from '../src/lib/prices'
 import { apiUrl, defaultChain, loadSettings, rpcUrlFor, setApiUrl, setDefaultChain, validateUrl } from '../src/lib/settings'
@@ -25,6 +26,7 @@ describe('settings', () => {
   })
 
   test('use rpc.zxstim.com unless a chain has its own RPC, and an override over both', () => {
+    setRpcServer(null)
     expect(rpcUrlFor('arbitrum')).toBe('https://rpc.zxstim.com/rpc/arbitrum')
     expect(rpcUrlFor('arbitrum', 'http://localhost:8545')).toBe('http://localhost:8545')
   })

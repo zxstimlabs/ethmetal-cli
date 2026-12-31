@@ -1,18 +1,14 @@
-import { type Address, BaseError, type Chain, createPublicClient, getAddress, http, type HttpTransport, isAddress, type PublicClient, RpcRequestError } from 'viem'
-import { mainnet } from 'viem/chains'
+import { type Address, BaseError, type Chain, createPublicClient, type CustomTransport, getAddress, isAddress, type PublicClient, RpcRequestError } from 'viem'
 import { normalize } from 'viem/ens'
 import { type ChainName, chains } from './chains'
 import { AppError } from './errors'
+import { plainText } from './plain-text'
 import { hostOf, report } from './progress'
-import { rpcUrlFor } from './settings'
+import { serverTransport } from './rpc-transport'
+import { type Needs, serversFor } from './servers'
 
 /** JSON-RPC error codes for a node that's busy or failing, not refusing the request: asking again may work. */
 const TRANSIENT_CODES = new Set([-32603, -32005, -32002])
-
-/** An HTTP status in an error viem raised, if it carries one. */
-function statusOf(error: unknown): number | undefined {
-  return typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number' ? error.status : undefined
-}
 
 /**
  * Turns viem's transport and RPC errors into coded ones: an RPC_ERROR, in the
@@ -28,12 +24,15 @@ export async function rpc<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function rpcError(error: unknown): unknown {
+  // A number that isn't one, in an answer the server got wrong.
+  if (error instanceof SyntaxError) return new AppError('RPC_ERROR', "The server sent an answer that makes no sense", { retryable: true })
   if (!(error instanceof BaseError)) return error
+  // Servers that couldn't be reached, were busy or are on the wrong chain (rpc-transport.ts).
+  const known = error.walk((e) => e instanceof AppError)
+  if (known instanceof AppError) return known
   const refused = nodeRefusal(error)
   if (refused) return new AppError('RPC_ERROR', `${refused.host} says: ${refused.reason}`, { retryable: false })
-  const limited = error.walk((e) => statusOf(e) === 429)
-  if (limited) return new AppError('RPC_ERROR', 'The RPC is refusing requests for now (too many requests)', { retryable: true, hint: 'Try again later, or use another RPC: `ethmetal rpc set`.' })
-  return new AppError('RPC_ERROR', error.shortMessage, { retryable: true })
+  return new AppError('RPC_ERROR', plainText(error.shortMessage), { retryable: true })
 }
 
 /**
@@ -43,7 +42,7 @@ function rpcError(error: unknown): unknown {
 export function nodeRefusal(error: BaseError): { host: string; reason: string } | null {
   const answer = error.walk((e) => e instanceof RpcRequestError)
   if (!(answer instanceof RpcRequestError) || !answer.details || TRANSIENT_CODES.has(answer.code)) return null
-  return { host: hostOf(answer.url) || 'The RPC', reason: answer.details }
+  return { host: hostOf(answer.url) || 'The server', reason: plainText(answer.details) }
 }
 
 /**
@@ -65,10 +64,10 @@ export async function estimate<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A client on one chain's RPC. */
-export type Client = PublicClient<HttpTransport, Chain>
+/** A client on one chain's servers. */
+export type Client = PublicClient<CustomTransport, Chain>
 
-export type Network = { chain: ChainName; chainId: number; rpcUrl: string; client: Client }
+export type Network = { chain: ChainName; chainId: number; client: Client }
 
 /**
  * A fee cap of twice the base fee, plus the tip, as ethers and most wallets
@@ -78,23 +77,23 @@ export type Network = { chain: ChainName; chainId: number; rpcUrl: string; clien
 export const BASE_FEE_MULTIPLIER = 2
 
 /**
- * A client for a chain, on its RPC (an override, the chain's custom RPC, or
- * zxstim-rpc), after checking the RPC really serves that chain: a wrong one
- * would report another chain's balances.
+ * A client for a chain, on its servers (servers.ts). Nothing is asked yet.
+ * Each server's chain is checked along with its first answers.
  */
-export async function connect(chain: ChainName, rpcOverride?: string): Promise<Network> {
-  const rpcUrl = rpcUrlFor(chain, rpcOverride)
+export function openNetwork(chain: ChainName, rpcOverride?: string, needs?: Needs): Network {
   const definition: Chain = { ...chains[chain], fees: { baseFeeMultiplier: BASE_FEE_MULTIPLIER } }
   // Multicall3 batching stays off, as in the web app: commands batch explicitly with multicall().
-  const client: Client = createPublicClient({ chain: definition, transport: http(rpcUrl, { batch: true }) })
-  report(`Connecting to ${hostOf(rpcUrl)} (${chains[chain].name})…`)
-  const chainId = await rpc(() => client.getChainId())
-  if (chainId !== chains[chain].id) {
-    throw new AppError('CHAIN_MISMATCH', `The RPC is on chain ${chainId}, but ${chain} is chain ${chains[chain].id}`, {
-      hint: `Use an RPC for ${chain}: drop --rpc, or check \`ethmetal rpc list\`.`,
-    })
-  }
-  return { chain, chainId, rpcUrl, client }
+  const client: Client = createPublicClient({ chain: definition, transport: serverTransport(serversFor(chain, rpcOverride, needs), chain) })
+  return { chain, chainId: chains[chain].id, client }
+}
+
+/** openNetwork, after making sure a server answers for the chain. */
+export async function connect(chain: ChainName, rpcOverride?: string, needs?: Needs): Promise<Network> {
+  const network = openNetwork(chain, rpcOverride, needs)
+  const [first] = serversFor(chain, rpcOverride, needs)
+  if (first) report(`Connecting to ${hostOf(first.url)} (${chains[chain].name})…`)
+  await rpc(() => network.client.getChainId())
+  return network
 }
 
 export type Target = { address: Address; ensName: string | null; label: string | null }
@@ -103,10 +102,11 @@ export type Target = { address: Address; ensName: string | null; label: string |
 export type NameLookup = (name: string) => { address: string; label: string } | undefined
 
 /**
- * An address from what someone typed: a 0x address, an ENS name (resolved on
- * mainnet), or a name `findName` knows (a contact's).
+ * What someone typed, as far as it can be told without the network: an
+ * address, a name `findName` knows, or an ENS name still to look up. Throws
+ * when it's none of them, so a prompt can say so right away.
  */
-export async function resolveTarget(target: string, { mainnetRpcUrl, findName }: { mainnetRpcUrl?: string | undefined; findName?: NameLookup } = {}): Promise<Target> {
+export function parseTarget(target: string, findName?: NameLookup): Target | { ensName: string; address: null } {
   const input = target.trim()
   if (isAddress(input)) return { address: getAddress(input), ensName: null, label: null }
 
@@ -118,18 +118,27 @@ export async function resolveTarget(target: string, { mainnetRpcUrl, findName }:
   if (!input.includes('.')) {
     const named = findName?.(input)
     if (named) return { address: getAddress(named.address), ensName: null, label: named.label }
-    throw new AppError('INVALID_TARGET', `"${input}" is not a 0x address, an ENS name or a contact`)
+    throw new AppError('INVALID_TARGET', `"${input}" is not a 0x address, an ENS name, a contact or a wallet`)
   }
 
-  let name: string
   try {
-    name = normalize(input)
+    return { ensName: normalize(input), address: null }
   } catch {
     throw new AppError('INVALID_TARGET', `"${input}" is not a valid ENS name`)
   }
+}
+
+/**
+ * An address from what someone typed: a 0x address, an ENS name (resolved on
+ * mainnet), or a name `findName` knows (a contact's, or a wallet's label).
+ */
+export async function resolveTarget(target: string, { mainnetRpcUrl, findName }: { mainnetRpcUrl?: string | undefined; findName?: NameLookup } = {}): Promise<Target> {
+  const parsed = parseTarget(target, findName)
+  if (parsed.address !== null) return parsed
+  const name = parsed.ensName
 
   report(`Looking up ${name} on ENS…`)
-  const client = createPublicClient({ chain: mainnet, transport: http(mainnetRpcUrl ?? rpcUrlFor('ethereum')) })
+  const { client } = openNetwork('ethereum', mainnetRpcUrl)
   const address = await rpc(() => client.getEnsAddress({ name }))
   if (!address) throw new AppError('ENS_NOT_FOUND', `${name} has no address set`)
   return { address, ensName: name, label: null }

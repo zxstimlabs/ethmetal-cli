@@ -1,12 +1,12 @@
 # ethmetal
 
-ETHmetal for the terminal: a port of the ETHmetal web app (unitmetal-web-app) for people and for AI agents. Balances, sends, batch sends, swaps and token approvals on Ethereum, Arbitrum and Base.
+ETHmetal for the terminal, for people and for AI agents, on Ethereum, Arbitrum and Base. Follow any number of wallets and see what they hold together, in US dollars, and prepare sends, batch sends, swaps and token approvals.
 
-ethmetal is **view-only**. It holds no keys and sends nothing. It acts as an address you give it, like the web app's impersonator, and every write (a send, a batch send, a swap, a revoke) comes out as **unsigned transactions** for your wallet to sign. Each one is simulated first, so a transaction that would fail says why before you sign anything.
+ethmetal is **view-only**. It holds no keys and sends nothing. Wallets are addresses it looks at. It acts as an address you give it, like the web app's impersonator, and every write (a send, a batch send, a swap, a revoke) comes out as **unsigned transactions** for your wallet to sign. Each one is simulated first, so a transaction that would fail says why before you sign anything.
 
 Three ways to use it, one set of features:
 
-- `ethmetal`: a full-screen app, laid out like the web app (Home, Send, Swap, Revoke, Contacts, Settings).
+- `ethmetal`: a full-screen app: Portfolio, then the web app's pages (Account, Send, Swap, Revoke, Contacts, Settings).
 - `ethmetal menu`: menus, one question at a time.
 - `ethmetal <command>`: a CLI for scripts and agents, with `--json`, `--llms` and `--mcp`.
 
@@ -22,6 +22,13 @@ Or run it from source: `bun run dev -- <args>`.
 ## Usage
 
 ```sh
+ethmetal wallets add vitalik.eth                   # follow an address, by ENS name
+ethmetal wallets add 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe --label "Ethereum Foundation"
+ethmetal wallets                                   # also: rename, move, remove
+ethmetal portfolio                                 # all your wallets together, in dollars
+ethmetal portfolio vitalik.eth                     # one wallet, or any address
+ethmetal portfolio --asset USDC                    # one asset, across wallets and chains
+
 ethmetal account set vitalik.eth     # act as an address (view-only, no key)
 ethmetal balance                     # ETH
 ethmetal tokens                      # listed tokens held, and the ones you added
@@ -45,10 +52,26 @@ ethmetal revoke-all --unlimited-only               # unsigned: revoke the unlimi
 
 ethmetal contacts add alice alice.eth --tags friends
 ethmetal settings chain base                       # default chain
+ethmetal settings public-servers off               # ask rpc.zxstim.com only
+ethmetal settings token-prices off                 # no prices from DefiLlama
 ethmetal rpc set ethereum https://my-node.example  # your own RPC (checked first)
 ```
 
-`--chain` (`-c`) picks a chain for one command, and `--from` acts as another address for one command. `ethmetal help` lists every command; `ethmetal help <command>` shows its options and examples.
+`--chain` (`-c`) picks a chain for one command, and `--from` acts as another address for one command: an address, an ENS name, a contact or a wallet's label. `ethmetal help` lists every command; `ethmetal help <command>` shows its options and examples.
+
+At a terminal, the newer commands (wallets, portfolio, account, settings and rpc) answer in sentences. Scripts and agents get the fields.
+
+### The portfolio
+
+The portfolio adds up ether and 166 known tokens on the three chains, plus the tokens you add (`ethmetal token add <address> --chain base`). Tokens it doesn't know aren't shown.
+
+- **A missing number is never zero.** A chain that didn't answer, or a token without a reliable price, is named with the reason and left out of the total, and the total says it's incomplete.
+- **Amounts are exact.** No floating point touches a balance or a value.
+- **Prices.** Ether's comes from Uniswap's pools, read on Ethereum. Tokens' come from DefiLlama, which gets their contracts and never your addresses. A price it's unsure of, or a day old, isn't used.
+
+### Servers
+
+Each chain asks rpc.zxstim.com, then public servers when it doesn't answer (`ethmetal rpc list` names them). Your own server (`ethmetal rpc set`) is used alone. Every server is checked to be on the right chain, and errors name its host, never its URL, which may hold a key. A server sees the addresses it's asked about.
 
 ### Unsigned transactions
 
@@ -82,7 +105,7 @@ Every command takes `--json` (or `--format yaml|md|jsonl`) and fails with a stab
 
 ### Data
 
-Settings, the account, contacts and added tokens live in one SQLite database, `~/.ethmetal/ethmetal.db` (`~/.ethmetal-dev` for dev builds, or `$ETHMETAL_HOME`). There are no keys to keep.
+Wallets, settings, the account, contacts and added tokens live in one SQLite database, `~/.ethmetal/ethmetal.db` (`~/.ethmetal-dev` for dev builds, or `$ETHMETAL_HOME`). There are no keys to keep.
 
 ## Development
 
@@ -100,10 +123,10 @@ src/
   cli.ts         the incur CLI
   help.ts        ethmetal help, rendered from the command tree
   commands/      incur commands: thin layer over lib
-  lib/           the logic: balances, send, batch, swap, approvals, plans, storage
+  lib/           the logic: wallets, portfolio, prices, servers, balances, send, batch, swap, approvals, plans, storage
   tui/           the Ink app
   menu/          the clack menus
-  data/          the web app's token and NFT lists
+  data/          the web app's token and NFT lists, and the portfolio's checked tokens
 test/            bun tests, with a mock JSON-RPC chain
 tools/lint/      oxlint runner and project rules
 ```

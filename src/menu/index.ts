@@ -4,11 +4,14 @@ import { approvalsMenu } from './approvals'
 import { balancesMenu, batchMenu, sendMenu } from './funds'
 import { Back, choose, loadMenuState, type MenuState, p, Shown } from './kit'
 import { accountMenu, contactsMenu, settingsMenu } from './settings'
+import { portfolioMenu, walletsMenu } from './portfolio'
 import { swapMenu } from './swap'
 
-type Action = 'balances' | 'send' | 'batch' | 'swap' | 'approvals' | 'contacts' | 'account' | 'settings' | 'app' | 'quit'
+type Action = 'portfolio' | 'wallets' | 'balances' | 'send' | 'batch' | 'swap' | 'approvals' | 'contacts' | 'account' | 'settings' | 'app' | 'quit'
 
 const actions: Record<Exclude<Action, 'app' | 'quit'>, (state: MenuState) => Promise<void>> = {
+  portfolio: portfolioMenu,
+  wallets: walletsMenu,
   balances: balancesMenu,
   send: sendMenu,
   batch: batchMenu,
@@ -32,14 +35,16 @@ export async function runMenu(): Promise<'app' | undefined> {
       state = loadMenuState()
       const where = state.account ? `${state.account} on ${state.chain}` : `No account set, ${state.chain}`
       action = await choose<Action>(`${where}. What would you like to do?`, [
-        { value: 'balances', label: 'Balances', hint: 'ETH, tokens and NFTs' },
+        { value: 'portfolio', label: 'Portfolio', hint: 'what your wallets hold, in dollars' },
+        { value: 'wallets', label: 'Wallets…', hint: 'add, rename, reorder, remove' },
+        { value: 'balances', label: 'Balances', hint: 'ETH, tokens and NFTs of one address, on one chain' },
         { value: 'send', label: 'Send', hint: 'ETH, a token or an NFT' },
         { value: 'batch', label: 'Batch send', hint: 'to many recipients, in one transaction' },
         { value: 'swap', label: 'Swap', hint: 'zFi, plus aggregators with the ETHmetal API' },
         { value: 'approvals', label: 'Approvals', hint: 'find and revoke' },
         { value: 'contacts', label: 'Address book…' },
         { value: 'account', label: 'Account…', hint: state.account ? 'change or forget' : 'the address ethmetal acts as, view-only' },
-        { value: 'settings', label: 'Settings…', hint: 'chain, RPCs, the ETHmetal API' },
+        { value: 'settings', label: 'Settings…', hint: 'chain, servers, prices, the ETHmetal API' },
         { value: 'app', label: 'Open the full-screen app' },
         { value: 'quit', label: 'Quit' },
       ])

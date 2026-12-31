@@ -7,7 +7,7 @@ export const readOnly = { annotations: { readOnlyHint: true } } as const
 
 export const chainOption = z.enum(chainNames).optional().describe('Chain to use (default: the one from `ethmetal settings chain`, or ethereum)')
 export const rpcOption = z.url().optional().describe("RPC URL to use (default: the chain's custom RPC, else rpc.zxstim.com)")
-export const fromOption = z.string().optional().describe('Address, ENS name or contact to act as (default: the account from `ethmetal account set`)')
+export const fromOption = z.string().optional().describe('Address, ENS name, contact or wallet label to act as (default: the account from `ethmetal account set`)')
 export const estimateOption = z
   .boolean()
   .default(true)

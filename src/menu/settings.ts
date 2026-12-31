@@ -1,7 +1,8 @@
 import { clearAccount, setAccount } from '../lib/account'
 import { type ChainName, chainNames, chains } from '../lib/chains'
 import { addContact, checkContactName, loadContacts, removeContact, searchContacts } from '../lib/contacts'
-import { apiUrl, type InteractiveMode, listRpcs, loadSettings, resetRpc, setApiUrl, setDefaultChain, setInteractiveMode, setRpc, validateUrl } from '../lib/settings'
+import { hostOf } from '../lib/progress'
+import { apiUrl, type InteractiveMode, listRpcs, loadSettings, publicServersText, resetRpc, setApiUrl, setDefaultChain, setInteractiveMode, setPublicServersOn, setRpc, setTokenPricesOn, tokenPricesText, validateUrl } from '../lib/settings'
 import { contactLines } from './format'
 import { ask, choose, type MenuState, p, run, validator, yes } from './kit'
 
@@ -57,17 +58,20 @@ export async function contactsMenu(): Promise<void> {
   p.log.success(`Deleted ${removed.name}`)
 }
 
-type SettingsAction = 'chain' | 'ui' | 'api' | 'rpc' | 'back'
+type SettingsAction = 'chain' | 'ui' | 'api' | 'rpc' | 'prices' | 'public' | 'back'
 
 export async function settingsMenu(state: MenuState): Promise<void> {
   const settings = loadSettings()
   const api = apiUrl()
+  const { tokenPrices = true, publicServers = true } = settings
   const custom = listRpcs().filter((r) => r.custom).length
   const action = await choose<SettingsAction>('Settings', [
     { value: 'chain', label: 'Default chain', hint: state.chain },
     { value: 'ui', label: 'What `ethmetal` alone opens', hint: settings.ui === 'menu' ? 'these menus' : 'the full-screen app' },
-    { value: 'api', label: 'ETHmetal API', hint: api ?? 'not set: swaps quote through zFi only, and no USD prices' },
+    { value: 'api', label: 'ETHmetal API', hint: api ? hostOf(api) : 'not set: swaps quote through zFi only, and no USD prices' },
     { value: 'rpc', label: 'RPCs', hint: custom ? `${custom} custom` : 'rpc.zxstim.com for every chain' },
+    { value: 'public', label: 'Public servers', hint: publicServers ? "on, when rpc.zxstim.com doesn't answer" : 'off' },
+    { value: 'prices', label: 'Token prices', hint: tokenPrices ? 'on, from DefiLlama' : 'off' },
     { value: 'back', label: 'Back' },
   ])
   switch (action) {
@@ -98,12 +102,22 @@ export async function settingsMenu(state: MenuState): Promise<void> {
       return apiMenu(api)
     case 'rpc':
       return rpcMenu()
+    case 'public': {
+      const on = await yes("Ask public servers when rpc.zxstim.com doesn't answer? They see the addresses asked about.", publicServers)
+      setPublicServersOn(on)
+      return p.log.success(publicServersText(on))
+    }
+    case 'prices': {
+      const on = await yes('Get token prices from DefiLlama? It gets the tokens’ contracts, never your addresses.', tokenPrices)
+      setTokenPricesOn(on)
+      return p.log.success(tokenPricesText(on))
+    }
   }
 }
 
 async function apiMenu(current: string | undefined): Promise<void> {
   p.log.info('The ETHmetal API (unitmetal-api) adds off-chain swap aggregators (KyberSwap, 1inch, 0x…) and USD prices. Without it, swaps quote through zFi only.')
-  if (process.env.ETHMETAL_API_URL) p.log.warn(`ETHMETAL_API_URL is set (${process.env.ETHMETAL_API_URL}): it wins over the saved URL.`)
+  if (process.env.ETHMETAL_API_URL) p.log.warn(`ETHMETAL_API_URL is set (${hostOf(process.env.ETHMETAL_API_URL)}): it wins over the saved URL.`)
   const action = await choose('ETHmetal API', [
     { value: 'set', label: current ? 'Change the URL…' : 'Set the URL…' },
     ...(loadSettings().apiUrl ? [{ value: 'clear', label: 'Forget the saved URL' }] : []),
@@ -116,13 +130,13 @@ async function apiMenu(current: string | undefined): Promise<void> {
   }
   const url = await ask("The API's base URL", { placeholder: 'http://localhost:8000', initial: current, validate: checkUrl })
   setApiUrl(url)
-  p.log.success(`Using the ETHmetal API at ${apiUrl() ?? url}`)
+  p.log.success(`Using the ETHmetal API at ${hostOf(apiUrl() ?? url)}`)
 }
 
 async function rpcMenu(): Promise<void> {
   const rpcs = listRpcs()
-  p.note(rpcs.map((r) => `${r.chain.padEnd(9)} ${r.url}${r.custom ? '  (custom)' : ''}`).join('\n'), 'RPCs')
-  const pick = await choose('Change which chain’s RPC?', [...rpcs.map((r) => ({ value: r.chain, label: chains[r.chain].name, hint: r.url })), { value: null, label: 'None, back' }])
+  p.note(rpcs.map((r) => `${r.chain.padEnd(9)} ${hostOf(r.url)}${r.custom ? '  (custom)' : ''}`).join('\n'), 'RPCs')
+  const pick = await choose('Change which chain’s RPC?', [...rpcs.map((r) => ({ value: r.chain, label: chains[r.chain].name, hint: hostOf(r.url) })), { value: null, label: 'None, back' }])
   if (!pick) return
   const info = rpcs.find((r) => r.chain === pick)
   if (info?.custom && (await yes(`Go back to rpc.zxstim.com for ${pick}?`, false))) {
@@ -130,5 +144,5 @@ async function rpcMenu(): Promise<void> {
     return p.log.success(`${pick} uses rpc.zxstim.com again`)
   }
   const url = await ask(`RPC URL for ${pick} (http or https)`, { validate: checkUrl })
-  await run(`Checking ${url}…`, () => setRpc(pick, url), (saved) => `${pick} uses ${saved}`)
+  await run(`Checking ${hostOf(url)}…`, () => setRpc(pick, url), (saved) => `${pick} uses ${hostOf(saved)}`)
 }

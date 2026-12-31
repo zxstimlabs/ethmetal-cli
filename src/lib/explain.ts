@@ -1,0 +1,33 @@
+// Words for people, shared by the CLI, the app and the menus, so each says
+// what happened the same way.
+
+/** "3 wallets", "1 wallet". */
+export function count(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+/** "a, b and c". */
+export function andList(items: readonly string[]): string {
+  return items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
+}
+
+/** "A, B and C", or "A, B, C and 4 more": for lists that may be long. */
+export function someOf(items: readonly string[]): string {
+  return items.length <= 4 ? andList(items) : `${items.slice(0, 3).join(', ')} and ${items.length - 3} more`
+}
+
+const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
+
+/** A time in Unix seconds on this computer's clock: "27 Dec 2026, 14:05". */
+export function when(seconds: number): string {
+  const date = new Date(seconds * 1000)
+  return `${day.format(date)}, ${time.format(date)}`
+}
+
+/** Lines of columns, padded to line up: for lists a person reads. `right` lists the columns that line up on the right: numbers. */
+export function columns(rows: readonly (readonly string[])[], { indent = '  ', right = [] }: { indent?: string; right?: readonly number[] } = {}): string {
+  const widths = rows.reduce<number[]>((w, row) => row.map((cell, i) => Math.max(w[i] ?? 0, cell.length)), [])
+  const pad = (cell: string, i: number) => (right.includes(i) ? cell.padStart(widths[i] ?? 0) : cell.padEnd(widths[i] ?? 0))
+  return rows.map((row) => `${indent}${row.map(pad).join('  ')}`.trimEnd()).join('\n')
+}

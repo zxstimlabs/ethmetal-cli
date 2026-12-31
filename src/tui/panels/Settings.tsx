@@ -1,19 +1,20 @@
 import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
 import { type ChainName, chainNames } from '../../lib/chains'
-import { apiUrl, listRpcs, loadSettings, resetRpc, setApiUrl, setInteractiveMode, setRpc } from '../../lib/settings'
+import { hostOf } from '../../lib/progress'
+import { apiUrl, listRpcs, loadSettings, publicServersText, resetRpc, setApiUrl, setInteractiveMode, setPublicServersOn, setRpc, setTokenPricesOn, tokenPricesText } from '../../lib/settings'
 import { Form } from '../components/Form'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { useKeys } from '../keys'
 import { useAppState, usePanel } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
 
-type Row = 'chain' | 'ui' | 'api'
-const ROWS: Row[] = ['chain', 'ui', 'api']
+type Row = 'chain' | 'ui' | 'prices' | 'public' | 'api'
+const ROWS: Row[] = ['chain', 'ui', 'prices', 'public', 'api']
 
 const nextChain = (chain: ChainName): ChainName => chainNames[(chainNames.indexOf(chain) + 1) % chainNames.length] ?? 'ethereum'
 
-/** The default chain, what `ethmetal` alone opens, and the ETHmetal API. */
+/** The default chain, what `ethmetal` alone opens, token prices, public servers, and the ETHmetal API. */
 export function NetworkPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
@@ -21,7 +22,7 @@ export function NetworkPanel() {
   const [editing, setEditing] = useState(false)
   const [status, setStatus] = useState<Status>()
   const [error, setError] = useState<string>()
-  const ui = loadSettings().ui ?? 'app'
+  const { ui = 'app', tokenPrices = true, publicServers = true } = loadSettings()
   const api = apiUrl()
 
   useEffect(() => setHint(editing ? undefined : '↑↓ move · enter change'), [editing, setHint])
@@ -42,6 +43,16 @@ export function NetworkPanel() {
         setInteractiveMode(next)
         app.refresh()
         return setStatus({ tone: 'ok', text: `ethmetal alone now opens the ${next === 'app' ? 'full-screen app' : 'menus'}` })
+      }
+      if (row === 'prices') {
+        setTokenPricesOn(!tokenPrices)
+        app.refresh()
+        return setStatus({ tone: 'ok', text: tokenPricesText(!tokenPrices) })
+      }
+      if (row === 'public') {
+        setPublicServersOn(!publicServers)
+        app.refresh()
+        return setStatus({ tone: 'ok', text: publicServersText(!publicServers) })
       }
       setEditing(true)
     },
@@ -74,7 +85,9 @@ export function NetworkPanel() {
   const values: Record<Row, [string, string]> = {
     chain: ['Default chain', `${app.chain}  (enter: next)`],
     ui: ['ethmetal alone opens', ui === 'app' ? 'the full-screen app' : 'the menus'],
-    api: ['ETHmetal API', api ?? 'not set: swaps quote through zFi only, and no USD values'],
+    prices: ['Token prices', tokenPrices ? 'on, from DefiLlama' : 'off'],
+    public: ['Public servers', publicServers ? "on, when rpc.zxstim.com doesn't answer" : 'off'],
+    api: ['ETHmetal API', api ? hostOf(api) : 'not set: swaps quote through zFi only, and no USD values'],
   }
   return (
     <Box flexDirection="column" gap={1}>
@@ -131,7 +144,7 @@ export function RpcPanel() {
       setError(undefined)
       try {
         await track(setBusy, `Checking the RPC is on ${editing}…`, () => setRpc(editing, url))
-        setStatus({ tone: 'ok', text: `${editing} uses ${url}` })
+        setStatus({ tone: 'ok', text: `${editing} uses ${hostOf(url)}` })
         setEditing(undefined)
         app.refresh()
       } catch (e) {
@@ -156,7 +169,7 @@ export function RpcPanel() {
                 {r.chain}
                 {r.custom && <Text color="yellow"> · custom</Text>}
               </Text>
-              <Text dimColor>{r.url}</Text>
+              <Text dimColor>{hostOf(r.url)}</Text>
             </Box>
           ),
         }))}

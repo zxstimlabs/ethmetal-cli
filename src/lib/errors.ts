@@ -9,6 +9,7 @@ export type AppErrorCode =
   | 'DUPLICATE'
   | 'AMBIGUOUS'
   | 'NO_ACCOUNT'
+  | 'NO_WALLETS'
   | 'TTY_REQUIRED'
   // The chain
   | 'CHAIN_MISMATCH'
@@ -17,6 +18,9 @@ export type AppErrorCode =
   | 'INSUFFICIENT_FUNDS'
   | 'NOT_OWNER'
   | 'TX_REVERTED'
+  // Prices
+  | 'PRICE_UNAVAILABLE'
+  | 'PROOF_FAILED'
   // Swaps and the ETHmetal API
   | 'NO_ROUTE'
   | 'API_NOT_CONFIGURED'

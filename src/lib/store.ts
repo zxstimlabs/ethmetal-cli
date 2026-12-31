@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { z } from 'incur'
+import { getAddress, isAddress } from 'viem'
 import { RELEASE_BUILD, VERSION } from '../version'
 import { AppError } from './errors'
 
@@ -13,7 +14,8 @@ import { AppError } from './errors'
  * in one SQLite database there, ethmetal.db:
  *
  *   documents   one JSON document per key, like the web app's localStorage
- *               keys: settings, address-book, custom-tokens, custom-nfts
+ *               keys: settings, address-book, custom-tokens, custom-nfts; and
+ *               wallets, the addresses the portfolio adds up
  *
  * ethmetal holds no keys: it is view-only, like the web app's impersonator.
  * Every read-then-write runs in one transaction (`transact`, `updateDoc`), so
@@ -27,6 +29,7 @@ export function ethmetalHome(): string {
 
 export type StoreDoc =
   | 'settings'
+  | 'wallets'
   | 'address-book'
   | 'custom-tokens'
   | 'custom-nfts'
@@ -55,6 +58,17 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 1,
     about: 'Documents',
     up: (db) => db.exec('CREATE TABLE documents (key TEXT PRIMARY KEY, value TEXT NOT NULL);'),
+  },
+  {
+    version: 2,
+    about: 'Wallets: the address saved with `account set` becomes the first one, and stays the account',
+    up: (db) => {
+      const row = db.query<{ account: unknown }, []>("SELECT json_extract(value, '$.account') AS account FROM documents WHERE key = 'settings'").get()
+      const account = row?.account
+      if (typeof account !== 'string' || !isAddress(account, { strict: false })) return
+      const wallet = { id: crypto.randomUUID(), label: 'Wallet 1', address: getAddress(account), ensName: null, addedAt: new Date().toISOString() }
+      db.query("INSERT INTO documents (key, value) VALUES ('wallets', ?)").run(JSON.stringify([wallet]))
+    },
   },
 ]
 

@@ -16,6 +16,9 @@ export type ChainName = keyof typeof chains
 
 export const chainNames = ['ethereum', 'arbitrum', 'base'] as const satisfies readonly ChainName[]
 
+/** What each chain is called in sentences. */
+export const chainTitles: Record<ChainName, string> = { ethereum: 'Ethereum', arbitrum: 'Arbitrum', base: 'Base' }
+
 /** zxstim-rpc: the RPC every chain uses without a custom one. */
 export const RPC_SERVER = 'https://rpc.zxstim.com'
 

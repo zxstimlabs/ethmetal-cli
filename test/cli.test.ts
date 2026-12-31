@@ -71,8 +71,10 @@ describe('the CLI', () => {
   test('changes settings', async () => {
     await runCli(['settings', 'chain', 'base'])
     await runCli(['settings', 'api', 'http://localhost:8000'])
+    await runCli(['settings', 'public-servers', 'off'])
+    await runCli(['settings', 'token-prices', 'off'])
     const { data } = await runCli(['settings', 'show'])
-    expect(data).toEqual({ account: null, chain: 'base', apiUrl: 'http://localhost:8000', ui: 'app' })
+    expect(data).toEqual({ account: null, chain: 'base', apiUrl: 'http://localhost:8000', publicServers: false, tokenPrices: false, ui: 'app' })
   })
 
   test('revokes every live approval, or only the unlimited ones', async () => {

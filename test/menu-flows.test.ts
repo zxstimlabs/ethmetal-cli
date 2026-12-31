@@ -4,11 +4,13 @@ import { PERMIT2 } from '../src/lib/approvals'
 import { BATCH_DISTRIBUTOR } from '../src/lib/batch'
 import { addContact, loadContacts } from '../src/lib/contacts'
 import { setAccount } from '../src/lib/account'
-import { setRpc } from '../src/lib/settings'
+import { loadSettings, setRpc } from '../src/lib/settings'
+import { loadWallets } from '../src/lib/wallets'
 import { ZROUTER } from '../src/lib/swap'
 import { customTokens } from '../src/lib/tokens'
 import { ALICE, BOB, SLOW_TEST_MS, USDC, useTempHome, VITALIK, WETH } from './helpers'
 import { mockChain } from './mock-chain'
+import { startWallets, stopAll } from './portfolio-chains'
 
 // The menus' flows, walked through end to end against the mock chain. clack
 // is replaced by a script: each prompt takes the next answer, text goes
@@ -103,7 +105,8 @@ const { runMenu } = await import('../src/menu/index')
 const { balancesMenu, batchMenu, sendMenu } = await import('../src/menu/funds')
 const { swapMenu } = await import('../src/menu/swap')
 const { approvalsMenu } = await import('../src/menu/approvals')
-const { contactsMenu } = await import('../src/menu/settings')
+const { contactsMenu, settingsMenu } = await import('../src/menu/settings')
+const { portfolioMenu, walletsMenu } = await import('../src/menu/portfolio')
 
 useTempHome()
 setDefaultTimeout(SLOW_TEST_MS)
@@ -114,6 +117,7 @@ let chain: ReturnType<typeof mockChain> | undefined
 afterEach(async () => {
   await chain?.stop()
   chain = undefined
+  await stopAll()
   script.length = 0
   shown.length = 0
 })
@@ -141,6 +145,47 @@ async function walk(flow: () => Promise<unknown>, ...answers: Answer[]): Promise
   expect(script).toEqual([])
   return shown.join('\n')
 }
+
+describe('wallets and portfolio in the menus', () => {
+  test('the portfolio: every wallet, then where one asset is', async () => {
+    await startWallets()
+    const out = await walk(portfolioMenu, pick('All 2 wallets'), pick('USDC'), pick('Back to the menu'))
+    expect(out).toContain('✓ Total of 2 wallets: $10,500.00, as of')
+    expect(out).toMatch(/USDC +1,500 +\$1\.00 +\$1,500\.00 +14\.3%/)
+    expect(out).toContain('Main on base: 500 USDC, $500.00')
+  })
+
+  test('without a wallet, the portfolio starts by adding one', async () => {
+    const out = await walk(portfolioMenu, type('0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96046'), type(VITALIK.toLowerCase()), type(''), pick('Wallet 1'))
+    expect(out).toMatch(/^! Address or ENS name.*: "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96046" → .* has an invalid checksum/m)
+    expect(out).toContain(`✓ Added Wallet 1: ${VITALIK}`)
+    // No server answers in this test: said once, and no total made up.
+    expect(out).toContain("! Ethereum, Arbitrum and Base couldn't be read.")
+    expect(out).toContain('Total of Wallet 1: unknown (incomplete)')
+  })
+
+  test('wallets: rename, move, act as one and remove', async () => {
+    await startWallets()
+    const state = { chain: 'ethereum' as const, account: undefined }
+    await walk(() => walletsMenu(state), pick('Rename one…'), pick('Main'), type('Savings'), type('Cold'))
+    await walk(() => walletsMenu(state), pick('Move one…'), pick('Savings'), pick('1'))
+    await walk(() => walletsMenu(state), pick('Act as one…'), pick('Cold'))
+    const out = await walk(() => walletsMenu(state), pick('Remove one…'), pick('Savings'), confirm(true))
+    expect(out).toContain('! New label: "Savings"')
+    expect(out).toContain('Savings is number 1 now')
+    expect(out).toContain(`Acting as Cold: ${VITALIK}`)
+    expect(loadWallets().map((w) => w.label)).toEqual(['Cold'])
+  })
+
+  test('settings: public servers and token prices, on or off', async () => {
+    const state = { chain: 'ethereum' as const, account: undefined }
+    await walk(() => settingsMenu(state), pick('Public servers'), confirm(false))
+    const out = await walk(() => settingsMenu(state), pick('Token prices'), confirm(false))
+    expect(out).toContain('Public servers are off')
+    expect(out).toContain('Token prices are off')
+    expect(loadSettings()).toMatchObject({ publicServers: false, tokenPrices: false })
+  })
+})
 
 describe('the menus', () => {
   test('set the account from the top, show its balances, and quit', async () => {

@@ -3,6 +3,7 @@ import { type ReactNode, useRef, useState } from 'react'
 import type { getBalance } from '../lib/balances'
 import { hostOf } from '../lib/progress'
 import { rpcUrlFor } from '../lib/settings'
+import { loadWallets } from '../lib/wallets'
 import { Help } from './components/Help'
 import { Logo } from './components/Logo'
 import { Panel } from './components/Panel'
@@ -11,10 +12,12 @@ import { useKeys } from './keys'
 import { fitsSideBySide, PANEL_IDS, type PanelId, pages } from './pages'
 import { ContactsPanel } from './panels/Contacts'
 import { AccountPanel, BalancesPanel } from './panels/Home'
+import { PortfolioPanel, WalletsPanel } from './panels/Portfolio'
 import { ApprovalsPanel, RevokePanel } from './panels/Revoke'
 import { BatchPanel, SendPanel } from './panels/Send'
 import { NetworkPanel, RpcPanel } from './panels/Settings'
 import { SwapPanel } from './panels/Swap'
+import { PortfolioProvider } from './portfolio'
 import { AppStateProvider, type PanelApi, PanelContext, useAppState } from './state'
 
 export type AppProps = {
@@ -25,13 +28,17 @@ export type AppProps = {
 export function App({ lookup }: AppProps) {
   return (
     <AppStateProvider lookup={lookup}>
-      <Shell />
+      <PortfolioProvider>
+        <Shell />
+      </PortfolioProvider>
     </AppStateProvider>
   )
 }
 
 /** Each panel's body. A Record, so a new panel id can't be left out. */
 const PANEL_BODIES: Record<PanelId, () => ReactNode> = {
+  portfolio: () => <PortfolioPanel />,
+  wallets: () => <WalletsPanel />,
   account: () => <AccountPanel />,
   balances: () => <BalancesPanel />,
   send: () => <SendPanel />,
@@ -47,6 +54,9 @@ const PANEL_BODIES: Record<PanelId, () => ReactNode> = {
 type Nav = { page: number; panel: number; help: boolean }
 type PanelControls = Omit<PanelApi, 'active'>
 
+/** The app opens on the portfolio, or on Wallets while there are none to show. */
+const firstPanel = (): Nav => ({ page: 0, panel: loadWallets().length ? 0 : 1, help: false })
+
 /**
  * Keys work at three levels: number keys pick a page, Tab picks a panel on it,
  * and the active panel handles everything else. While a panel has a field
@@ -57,7 +67,7 @@ function Shell() {
   const { exit } = useApp()
   const app = useAppState()
   const { columns } = useWindowSize()
-  const [nav, setNavState] = useState<Nav>({ page: 0, panel: 0, help: false })
+  const [nav, setNavState] = useState<Nav>(firstPanel)
   // Several keys can arrive in one read, before React re-renders. The key handler
   // reads and writes refs so each key sees what the previous one did.
   const navRef = useRef(nav)
@@ -90,7 +100,7 @@ function Shell() {
   const page = pages[nav.page] ?? pages[0]
   const panel = page.panels[nav.panel] ?? page.panels[0]
   const typing = Boolean(typingBy[panel.id]) && !nav.help
-  const sideBySide = fitsSideBySide(columns, page.panels.length)
+  const sideBySide = fitsSideBySide(columns, page.panels.length, page.panelWidth)
 
   useKeys((input, key) => {
     if (app.problem) app.dismissProblem()
@@ -118,7 +128,7 @@ function Shell() {
           {'  '}
           {app.chain} · {hostOf(rpcUrlFor(app.chain))}
         </Text>
-        {app.account ? <Text>{'  '}{app.account.ensName ?? app.account.address}</Text> : <Text color="yellow">{'  '}no account (Home › e)</Text>}
+        {app.account ? <Text>{'  '}{app.account.ensName ?? app.account.address}</Text> : <Text color="yellow">{'  '}no account (Account › e)</Text>}
         <Text dimColor>{'  '}view-only</Text>
       </Text>
       <TabBar items={pages.map((p) => p.label)} active={nav.page} numbered />

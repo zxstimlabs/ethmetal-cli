@@ -1,17 +1,32 @@
 /**
- * The app's pages and the panels on each, in the order of the web app's
- * navbar. Number keys pick a page, Tab moves between its panels.
+ * The app's pages and the panels on each: the wallets first, then the web
+ * app's pages in the order of its navbar. Number keys pick a page, Tab moves
+ * between its panels.
  */
 
-export type PanelId = 'account' | 'balances' | 'send' | 'batch' | 'swap' | 'approvals' | 'revoke' | 'contacts' | 'network' | 'rpc'
+export type PanelId = 'portfolio' | 'wallets' | 'account' | 'balances' | 'send' | 'batch' | 'swap' | 'approvals' | 'revoke' | 'contacts' | 'network' | 'rpc'
 
 export type PanelDef = { id: PanelId; title: string }
 
-export type PageDef = { label: string; panels: [PanelDef, ...PanelDef[]] }
+export type PageDef = {
+  label: string
+  panels: [PanelDef, ...PanelDef[]]
+  /** The columns each panel needs beside another, when it's more than a full address. */
+  panelWidth?: number
+}
 
 export const pages: [PageDef, ...PageDef[]] = [
   {
-    label: 'Home',
+    label: 'Portfolio',
+    // An asset, its amount, value and share on one line.
+    panelWidth: 56,
+    panels: [
+      { id: 'portfolio', title: 'Portfolio' },
+      { id: 'wallets', title: 'Wallets' },
+    ],
+  },
+  {
+    label: 'Account',
     panels: [
       { id: 'account', title: 'Account (view-only)' },
       { id: 'balances', title: 'Balances' },
@@ -50,7 +65,7 @@ export const PANEL_GAP = 1
 /** The app's own horizontal padding, both sides. */
 export const APP_PADDING = 2
 
-/** Side-by-side panels only when each one fits a full address. Otherwise one at a time. */
-export function fitsSideBySide(columns: number, panelCount: number): boolean {
-  return columns >= panelCount * PANEL_MIN_WIDTH + (panelCount - 1) * PANEL_GAP + APP_PADDING
+/** Side-by-side panels only when each one fits its content, a full address at least. Otherwise one at a time. */
+export function fitsSideBySide(columns: number, panelCount: number, panelWidth = PANEL_MIN_WIDTH): boolean {
+  return columns >= panelCount * panelWidth + (panelCount - 1) * PANEL_GAP + APP_PADDING
 }

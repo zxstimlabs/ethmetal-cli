@@ -16,6 +16,8 @@ export type Loaded<T> = {
  * never shows another account's data; a reload keeps the last data until the
  * new one lands. A failure keeps the last data and shows on the problem line,
  * or goes to `onError` (to show it in the panel). With `skip`, nothing loads.
+ * With `revision`, it loads again when that changes, and not with every change
+ * in the app: for data that costs a lot to load.
  *
  * Use it instead of an effect that loads and sets state: the effect would
  * have to list app.revision without reading it, and reset state when the key
@@ -24,9 +26,10 @@ export type Loaded<T> = {
 export function useLoad<T>(
   key: string,
   load: () => Promise<T>,
-  { skip = false, onError }: { skip?: boolean; onError?: (error: unknown) => void } = {},
+  { skip = false, onError, revision: own }: { skip?: boolean; onError?: (error: unknown) => void; revision?: number } = {},
 ): Loaded<T> {
-  const { revision, fail } = useAppState()
+  const { revision: appRevision, fail } = useAppState()
+  const revision = own ?? appRevision
   const [loaded, setLoaded] = useState<{ key: string; revision: number; data: T | undefined }>()
   const read = useEffectEvent(load)
   const failed = useEffectEvent((error: unknown) => (onError ?? fail)(error))

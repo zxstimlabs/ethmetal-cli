@@ -1,4 +1,4 @@
-import { Box, Text } from 'ink'
+import { Box, Text, useWindowSize } from 'ink'
 import type { ReactNode } from 'react'
 
 type Props = {
@@ -33,6 +33,16 @@ export function ScrollList({ items, index, height = 8, active = true, empty }: P
       {start + height < items.length && <Text dimColor>  ↓ {items.length - start - height} more</Text>}
     </Box>
   )
+}
+
+/**
+ * How many items a list can show without pushing the page's top off the
+ * screen: what's left of the terminal's rows after the `around` other lines,
+ * `lines` to an item, and at least two.
+ */
+export function useListHeight(around: number, { lines = 1, max }: { lines?: number; max: number }): number {
+  const { rows } = useWindowSize()
+  return Math.max(2, Math.min(max, Math.floor((rows - around) / lines)))
 }
 
 /** ↑↓ / j k for a list cursor. Returns the new index, or undefined if the key isn't a move. */

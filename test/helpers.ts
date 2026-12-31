@@ -3,8 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'incur'
+import { setRpcServer } from '../src/lib/chains'
 import { AppError } from '../src/lib/errors'
+import { forgetServers } from '../src/lib/rpc-transport'
+import { setPublicServers } from '../src/lib/servers'
 import { closeDatabase } from '../src/lib/store'
+import { setPriceServer } from '../src/lib/token-prices'
 
 /**
  * Parses JSON text, checked against a zod schema, so the result is typed
@@ -29,6 +33,20 @@ export async function runCli(argv: string[], schema: z.ZodType = z.unknown()): P
   let exit = 0
   await cli.serve([...argv, '--json'], { stdout: (s) => (stdout += s), exit: (c) => (exit = c) })
   return { exit, data: parseJson(stdout, schema) }
+}
+
+/** Runs ethmetal's CLI in-process as a person at a terminal: what they read. */
+export async function readCli(...argv: string[]): Promise<string> {
+  const { default: cli } = await import('../src/cli')
+  const tty = process.stdout.isTTY
+  process.stdout.isTTY = true
+  let stdout = ''
+  try {
+    await cli.serve(argv, { stdout: (s) => (stdout += s), exit: () => {} })
+  } finally {
+    process.stdout.isTTY = tty
+  }
+  return stdout
 }
 
 /**
@@ -85,7 +103,12 @@ export function useTempHome() {
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'ethmetal-test-'))
     process.env.ETHMETAL_HOME = join(home, 'home')
-    // Tests never reach a real ETHmetal API.
+    // Tests never reach a real server: a chain without a stand-in has none that answers.
+    setRpcServer('http://127.0.0.1:1')
+    setPublicServers({})
+    setPriceServer('http://127.0.0.1:1')
+    forgetServers()
+    // Nor a real ETHmetal API.
     delete process.env.ETHMETAL_API_URL
   })
   afterEach(() => {
