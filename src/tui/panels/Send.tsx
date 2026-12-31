@@ -4,6 +4,7 @@ import { type BatchAsset, type BatchPlan, buildBatchSend } from '../../lib/batch
 import type { Plan } from '../../lib/plan'
 import { buildNftSend, buildSend, MESSAGE_MAX_BYTES } from '../../lib/send'
 import { type Field, Form, type FormValues } from '../components/Form'
+import { Held, OwnedNfts } from '../components/Held'
 import { Review } from '../components/Review'
 import { FROM_FIELD, given, usePlanFlow } from '../plan-flow'
 import { useAppState } from '../state'
@@ -15,15 +16,18 @@ function sendFields(values: FormValues): Field[] {
   if (values.kind === 'nft') {
     return [KIND, { key: 'collection', label: 'Collection: address, symbol or name', kind: 'text' }, { key: 'tokenId', label: 'Token id', kind: 'text' }, to, FROM_FIELD]
   }
-  if (values.kind === 'token') return [KIND, { key: 'token', label: 'Token: symbol or address', kind: 'text', placeholder: 'USDC' }, { key: 'amount', label: 'Amount', kind: 'text' }, to, FROM_FIELD]
+  if (values.kind === 'token') return [KIND, { key: 'token', label: 'Token: symbol or address', kind: 'text', placeholder: 'USDC' }, { key: 'amount', label: 'Amount: a number, 50% or max', kind: 'text' }, to, FROM_FIELD]
   return [
     KIND,
-    { key: 'amount', label: 'Amount of ETH', kind: 'text' },
+    { key: 'amount', label: 'Amount of ETH: a number, 50% or max', kind: 'text' },
     to,
     { key: 'message', label: `Message, sent as the data: public on-chain, for good (up to ${MESSAGE_MAX_BYTES} bytes)`, kind: 'text', optional: true },
     FROM_FIELD,
   ]
 }
+
+/** Under the send form: what's held of what it sends. */
+const sendNote = (v: FormValues) => (v.kind === 'nft' ? <OwnedNfts from={given(v, 'from')} /> : <Held assets={[v.kind === 'token' ? v.token : 'ETH']} from={given(v, 'from')} />)
 
 /** One send: ETH (with an optional message), a token, or an NFT. */
 export function SendPanel() {
@@ -37,7 +41,7 @@ export function SendPanel() {
   }
   return (
     <Box flexDirection="column" gap={1}>
-      <Form key={JSON.stringify(flow.values)} fields={sendFields} initial={flow.values} onSubmit={submit} busy={flow.busy} error={flow.error} submitLabel="Prepare" />
+      <Form key={JSON.stringify(flow.values)} fields={sendFields} initial={flow.values} onSubmit={submit} busy={flow.busy} error={flow.error} submitLabel="Prepare" note={sendNote} />
     </Box>
   )
 }
@@ -47,22 +51,27 @@ const ASSET = { key: 'asset', label: 'What', kind: 'choice', options: [{ label: 
 function batchFields(values: FormValues): Field[] {
   const recipients: Field = {
     key: 'recipients',
-    label: values.asset === 'nft' ? 'Recipients: a file of recipient,tokenId lines, or lines here split by ;' : 'Recipients: a file of recipient,amount lines, or lines here split by ;',
+    label: `Recipients: a file of ${values.asset === 'nft' ? 'recipient,tokenId' : values.each?.trim() ? 'recipient' : 'recipient,amount'} lines, or lines here split by ;`,
     kind: 'text',
-    placeholder: 'alice,1; bob.eth,0.5',
+    placeholder: values.each?.trim() ? 'alice; bob.eth' : 'alice,1; bob.eth,0.5',
   }
+  const each: Field = { key: 'each', label: 'The same amount for everyone (blank: each line has its own)', kind: 'text', optional: true }
   if (values.asset === 'nft') return [ASSET, { key: 'collection', label: 'Collection: address, symbol or name', kind: 'text' }, recipients, FROM_FIELD]
   if (values.asset === 'token') {
     return [
       ASSET,
       { key: 'token', label: 'Token: symbol or address', kind: 'text', placeholder: 'USDC' },
+      each,
       recipients,
       { key: 'approve', label: 'Approve the distributor for', kind: 'choice', options: [{ label: 'this batch', value: 'exact' }, { label: 'any amount', value: 'max' }] },
       FROM_FIELD,
     ]
   }
-  return [ASSET, recipients, FROM_FIELD]
+  return [ASSET, each, recipients, FROM_FIELD]
 }
+
+/** Under the batch form: what's held of what it sends, and of the ETH the fee takes. */
+const batchNote = (v: FormValues) => (v.asset === 'nft' ? <OwnedNfts from={given(v, 'from')} /> : <Held assets={v.asset === 'token' ? [v.token, 'ETH'] : ['ETH']} from={given(v, 'from')} />)
 
 /** The recipients' lines: a file's, or the field's, split at semicolons. */
 async function recipientLines(text: string): Promise<string> {
@@ -87,11 +96,11 @@ export function BatchPanel() {
   }
   const submit = (v: FormValues) =>
     flow.run(v, 'Reading the recipients…', async () =>
-      buildBatchSend({ chain: app.chain, from: given(v, 'from'), text: await recipientLines(v.recipients ?? ''), asset: batchAsset(v), approveMax: v.approve === 'max' }),
+      buildBatchSend({ chain: app.chain, from: given(v, 'from'), text: await recipientLines(v.recipients ?? ''), asset: batchAsset(v), each: given(v, 'each'), approveMax: v.approve === 'max' }),
     )
   return (
     <Box flexDirection="column" gap={1}>
-      <Form key={JSON.stringify(flow.values)} fields={batchFields} initial={flow.values} onSubmit={submit} busy={flow.busy} error={flow.error} submitLabel="Prepare" />
+      <Form key={JSON.stringify(flow.values)} fields={batchFields} initial={flow.values} onSubmit={submit} busy={flow.busy} error={flow.error} submitLabel="Prepare" note={batchNote} />
       <Text dimColor>The BatchDistributor charges its fee in ETH. Tokens and NFTs get an approval step first when needed.</Text>
     </Box>
   )

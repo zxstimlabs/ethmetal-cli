@@ -1,5 +1,5 @@
 import { Box, Text } from 'ink'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useKeys } from '../keys'
 import { usePanel } from '../state'
 import { errorText } from '../util'
@@ -29,6 +29,8 @@ type Props = {
   busy?: string | undefined
   error?: string | undefined
   submitLabel?: string
+  /** A line under the fields that follows what's typed, such as what's held of the token named. */
+  note?: ((values: FormValues) => ReactNode) | undefined
 }
 
 /**
@@ -37,7 +39,7 @@ type Props = {
  * cancels. While it's open the panel is "typing", so q, ? and the number keys
  * go into fields instead of acting as shortcuts.
  */
-export function Form({ fields: fieldsOrFn, initial = {}, onSubmit, onCancel, busy, error, submitLabel = 'Continue' }: Props) {
+export function Form({ fields: fieldsOrFn, initial = {}, onSubmit, onCancel, busy, error, submitLabel = 'Continue', note }: Props) {
   const { active, setTyping } = usePanel()
   const [values, setValues] = useState<FormValues>(() => {
     const start = { ...initial }
@@ -153,7 +155,8 @@ export function Form({ fields: fieldsOrFn, initial = {}, onSubmit, onCancel, bus
           </Box>
         )
       })}
-      <Box marginTop={1}>
+      {note && <Box paddingLeft={2}>{note(values)}</Box>}
+      <Box marginTop={note ? 0 : 1}>
         {busy ? (
           <Busy message={busy} />
         ) : missing || error ? (

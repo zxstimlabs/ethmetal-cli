@@ -9,9 +9,11 @@ import {
   getAddress,
   type Hex,
   keccak256,
+  pad,
   multicall3Abi,
   parseAbi,
   parseGwei,
+  toEventSelector,
   toHex,
 } from 'viem'
 import { BatchDistributorAbi } from '../src/lib/abis/batch-distributor-abi'
@@ -23,11 +25,13 @@ import { CHECKED_TOKENS } from '../src/lib/checked-tokens'
 import { multicall1Abi, uniswapV1ExchangeAbi, uniswapV1FactoryAbi, uniswapV2FactoryAbi, uniswapV2PairAbi, uniswapV3FactoryAbi, uniswapV3PoolAbi } from '../src/lib/eth-price/abis'
 import { MULTICALL1, UNISWAP_V1_FACTORY, UNISWAP_V1_USDC_ETH, UNISWAP_V2_FACTORY, UNISWAP_V2_USDC_WETH, UNISWAP_V3_FACTORY, UNISWAP_V3_USDC_WETH_005, USDC, WETH } from '../src/lib/eth-price/constants'
 import { ZQUOTER, ZROUTER } from '../src/lib/swap'
+import { chainNames, chains } from '../src/lib/chains'
+import { quoterAbi, swapRouterAbi, UNISWAP as SWAPS, v2RouterAbi } from '../src/lib/uniswap'
 
 // A tiny in-memory chain behind a JSON-RPC server: enough for viem to read
 // balances, estimate fees and gas, and call contracts (directly and through
-// Multicall3): ERC-20 tokens, ERC-721 collections, the BatchDistributor and
-// zQuoter. Gas estimates simulate the call against a copy of the state, so a
+// Multicall3): ERC-20 tokens, ERC-721 collections, the BatchDistributor,
+// zQuoter, and Uniswap's quoter and router over pools without a fee. Gas estimates simulate the call against a copy of the state, so a
 // transaction that would fail fails here too. Nothing is ever sent: ethmetal
 // only builds transactions. Tests never touch the network.
 
@@ -39,6 +43,14 @@ export type MockToken = { broken?: boolean; name: string; symbol: string; decima
 export type MockNft = { broken?: boolean; name: string; symbol: string; owners: Record<string, string>; enumerable?: boolean; approvedForAll?: string[] }
 /** What zQuoter answers: the output for any swap, and the AMM it says it went through. */
 export type MockQuote = { amountOut: bigint; source?: number; twoHop?: boolean }
+
+/** A Uniswap pool to swap in, by what it holds of each token. Wrapped ether stands for ether. */
+export type MockPool = { version: 'V2' | 'V3'; tokens: [string, string]; reserves: [bigint, bigint]; fee?: number }
+/** How the server answers eth_getLogs: every approval given, refusing blocks that hold more than `most`; or not at all. */
+export type MockLogs = { most: number } | 'refused'
+
+const APPROVAL = toEventSelector('Approval(address,address,uint256)')
+const APPROVAL_FOR_ALL = toEventSelector('ApprovalForAll(address,address,bool)')
 
 const lower = (a: string) => a.toLowerCase()
 const UNISWAP = new Set([MULTICALL1, UNISWAP_V1_FACTORY, UNISWAP_V2_FACTORY, UNISWAP_V3_FACTORY, UNISWAP_V1_USDC_ETH.address, UNISWAP_V2_USDC_WETH.address, UNISWAP_V3_USDC_WETH_005.address].map(lower))
@@ -65,6 +77,17 @@ const listedNfts = (chainId: number): Record<string, MockNft> =>
 
 const lowered = <T>(given: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(given).map(([a, v]) => [lower(a), v]))
 
+/** A V3 path's bytes: 20 bytes of token and 3 of fee, by turns. */
+function readPath(bytes: Hex): { path: string[]; fees: number[] } {
+  const path: string[] = []
+  const fees: number[] = []
+  for (let at = 2; at < bytes.length; at += 46) {
+    path.push(`0x${bytes.slice(at, at + 40)}`)
+    if (bytes.length > at + 40) fees.push(parseInt(bytes.slice(at + 40, at + 46), 16))
+  }
+  return { path, fees }
+}
+
 export function mockChain({
   chainId = 1,
   balances = {},
@@ -75,6 +98,8 @@ export function mockChain({
   quote,
   contracts = {},
   etherPrice,
+  pools = [],
+  logs = 'refused',
 }: {
   chainId?: number
   balances?: Record<string, bigint>
@@ -93,6 +118,9 @@ export function mockChain({
   contracts?: Record<string, Hex>
   /** Whole dollars for one ether in Uniswap's v2 pool. Without it, there are no pools. Needs USDC among the tokens. */
   etherPrice?: bigint
+  /** Pools Uniswap's quoter and router swap in. Without any, neither is deployed. */
+  pools?: MockPool[]
+  logs?: MockLogs
 } = {}) {
   type State = {
     eth: Map<string, bigint>
@@ -118,6 +146,7 @@ export function mockChain({
       ]),
     ),
   }
+  const swaps = SWAPS[chainNames.find((name) => chains[name].id === chainId) ?? 'ethereum']
   const baseFee = parseGwei('10')
   const block = 100n
   /** Every request's method, in order, for tests that check what was asked. */
@@ -173,7 +202,8 @@ export function mockChain({
       state.nfts.has(a) ||
       a === MULTICALL3 ||
       (distributor && a === lower(BATCH_DISTRIBUTOR)) ||
-      (quote !== undefined && (a === lower(ZQUOTER) || a === lower(ZROUTER)))
+      (quote !== undefined && (a === lower(ZQUOTER) || a === lower(ZROUTER))) ||
+      (pools.length > 0 && [swaps.quoter, swaps.router, swaps.v2 ?? ''].map(lower).includes(a))
     )
   }
 
@@ -207,6 +237,73 @@ export function mockChain({
     n.owners.set(String(id), lower(to))
   }
 
+  /** What a swap along a path gives: each pool keeps the product of its reserves, and takes no fee. */
+  function swapOut(version: 'V2' | 'V3', path: readonly string[], fees: readonly number[], amountIn: bigint): bigint {
+    return path.slice(1).reduce((amount, tokenOut, i) => {
+      const tokenIn = path[i] ?? ''
+      const pool = pools.find((p) => p.version === version && (version === 'V2' || (p.fee ?? 3000) === fees[i]) && [tokenIn, tokenOut].every((t) => p.tokens.map(lower).includes(lower(t))))
+      if (!pool) throw new RpcFailure(3, 'execution reverted')
+      const [held, paid] = lower(pool.tokens[0]) === lower(tokenIn) ? pool.reserves : [pool.reserves[1], pool.reserves[0]]
+      return (amount * paid) / (held + amount)
+    }, amountIn)
+  }
+
+  /** Uniswap's quoter, V2 router and SwapRouter02, where there are pools. */
+  function trade(s: State, target: string, data: Hex, from: string, value: bigint): Hex | undefined {
+    if (!pools.length) return undefined
+    if (target === lower(swaps.quoter)) {
+      const decoded = decodeFunctionData({ abi: quoterAbi, data })
+      if (decoded.functionName === 'quoteExactInputSingle') {
+        const [ask] = decoded.args
+        return encodeFunctionResult({ abi: quoterAbi, functionName: 'quoteExactInputSingle', result: [swapOut('V3', [ask.tokenIn, ask.tokenOut], [ask.fee], ask.amountIn), 1n, 0, 0n] })
+      }
+      const { path, fees } = readPath(decoded.args[0])
+      return encodeFunctionResult({ abi: quoterAbi, functionName: 'quoteExactInput', result: [swapOut('V3', path, fees, decoded.args[1]), [], [], 0n] })
+    }
+    if (swaps.v2 && target === lower(swaps.v2)) {
+      const { args } = decodeFunctionData({ abi: v2RouterAbi, data })
+      return encodeFunctionResult({ abi: v2RouterAbi, functionName: 'getAmountsOut', result: [args[0], swapOut('V2', args[1], [], args[0])] })
+    }
+    if (target !== lower(swaps.router)) return undefined
+    const decoded = decodeFunctionData({ abi: swapRouterAbi, data })
+    if (decoded.functionName !== 'multicall') throw revert(`mock router: ${decoded.functionName}`)
+    const run = (version: 'V2' | 'V3', path: readonly string[], fees: readonly number[], amountIn: bigint, least: bigint): Hex => {
+      // Paid in ether, the router wraps it. Otherwise it takes the token, which has to be approved.
+      if (value === 0n) transferToken(s, path[0] ?? '', swaps.router, from, swaps.router, amountIn)
+      const out = swapOut(version, path, fees, amountIn)
+      if (out < least) throw revert('Too little received')
+      return encodeAbiParameters([{ type: 'uint256' }], [out])
+    }
+    const results = decoded.args[1].map((inner): Hex => {
+      const swap = decodeFunctionData({ abi: swapRouterAbi, data: inner })
+      if (swap.functionName === 'exactInputSingle') return run('V3', [swap.args[0].tokenIn, swap.args[0].tokenOut], [swap.args[0].fee], swap.args[0].amountIn, swap.args[0].amountOutMinimum)
+      if (swap.functionName === 'exactInput') {
+        const { path, fees } = readPath(swap.args[0].path)
+        return run('V3', path, fees, swap.args[0].amountIn, swap.args[0].amountOutMinimum)
+      }
+      if (swap.functionName === 'swapExactTokensForTokens') return run('V2', swap.args[2], [], swap.args[0], swap.args[1])
+      return '0x'
+    })
+    return encodeFunctionResult({ abi: swapRouterAbi, functionName: 'multicall', result: results })
+  }
+
+  /** Every approval in the state as its event, one to a block from block 1. */
+  function approvalLogs(owner: string, from: bigint, to: bigint) {
+    if (logs === 'refused') throw new RpcFailure(-32600, 'eth_getLogs is limited to a 10 block range')
+    const events = [
+      ...[...state.tokens].flatMap(([address, t]) => [...t.allowances.keys()].map((pair) => ({ address, topic: APPROVAL, pair }))),
+      ...[...state.nfts].flatMap(([address, n]) => [...n.approved].map((pair) => ({ address, topic: APPROVAL_FOR_ALL, pair }))),
+    ]
+    const found = events.flatMap(({ address, topic, pair }, i) => {
+      const [holder = '', spender = ''] = pair.split(':')
+      const at = BigInt(i + 1)
+      if (pad(toHex(BigInt(holder), { size: 20 })) !== lower(owner) || at < from || at > to) return []
+      return [{ address, topics: [topic, owner, pad(toHex(BigInt(spender), { size: 20 }))], data: '0x', blockNumber: toHex(at), logIndex: '0x0', transactionIndex: '0x0', transactionHash: keccak256(toHex(at)), blockHash: keccak256(toHex(at)), removed: false }]
+    })
+    if (found.length > logs.most) throw new RpcFailure(-32005, `query returned more than ${logs.most} results`)
+    return found
+  }
+
   /** Runs a call against `s`, changing it. Throws an RpcFailure to revert. */
   function call(s: State, to: string, data: Hex, from: string, value: bigint): Hex {
     const target = lower(to)
@@ -235,6 +332,9 @@ export function mockChain({
       const poolAnswer = uniswap(target, data, (address, inner) => call(s, address, inner, MULTICALL1, 0n))
       if (poolAnswer) return poolAnswer
     }
+
+    const traded = trade(s, target, data, from, value)
+    if (traded) return traded
 
     const token = s.tokens.get(target)
     if (token) {
@@ -399,6 +499,10 @@ export function mockChain({
       case 'eth_getCode': {
         const address = z.string().parse(params[0])
         return otherCode.get(lower(address)) ?? (isContract(address) ? '0x6080604052' : '0x')
+      }
+      case 'eth_getLogs': {
+        const { fromBlock, toBlock, topics } = z.object({ fromBlock: hex, toBlock: hex, topics: z.tuple([z.array(hex), hex]) }).parse(params[0])
+        return approvalLogs(topics[1], BigInt(fromBlock), BigInt(toBlock))
       }
       case 'eth_call':
       case 'eth_estimateGas': {

@@ -38,7 +38,7 @@ export const tokenProblems = ({ tokens, priceProblem }: { tokens: readonly Token
 /** Which collections didn't answer. */
 export const nftProblems = (collections: readonly NftHolding[]): string[] => silent(collections.flatMap((n) => (n.count === null ? [n.name] : [])))
 
-/** Why there are no prices, when the ETHmetal API was asked and failed. */
+/** Why prices are missing, when a source was asked and failed. */
 export const pricesMissing = (problem: string | null): string[] => (problem ? [`Prices couldn't be loaded. ${problem}.`] : [])
 
 export async function getHoldings({ target, chain, rpcUrl }: BalanceRequest, lookup: typeof getBalance = getBalance): Promise<Holdings> {

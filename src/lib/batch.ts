@@ -17,7 +17,8 @@ import { findNft, findToken, type NftCollection, type TokenListToken } from './t
 // comes before the batch when the allowance (or ApprovalForAll) isn't there.
 //
 // Recipients are lines of "recipient,amount" (for NFTs, "recipient,tokenId"),
-// as the web app's text editor and CSV upload take them. A recipient can be a
+// as the web app's text editor and CSV upload take them; or recipients alone,
+// with one amount for everyone ("each"). A recipient can be a
 // 0x address, an ENS name or a contact. Blank lines and # comments are
 // skipped, and so is a header line that starts with "address".
 
@@ -27,18 +28,27 @@ export type ParsedRecipient = { line: number; recipient: string; amount: string 
 export type ParseError = { line: number; text: string; reason: string }
 export type ParseResult = { valid: ParsedRecipient[]; errors: ParseError[] }
 
-/** The web app's parseRecipients, with names allowed: checks each line's shape, not its names (resolveRecipients does). */
-export function parseRecipients(text: string, isNft = false): ParseResult {
+/**
+ * The web app's parseRecipients, with names allowed: checks each line's shape,
+ * not its names (resolveRecipients does). With `each`, everyone gets that
+ * amount and the lines are recipients alone.
+ */
+export function parseRecipients(text: string, isNft = false, each?: string): ParseResult {
   const valid: ParsedRecipient[] = []
   const errors: ParseError[] = []
   for (const [i, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim()
     if (!line || line.startsWith('#')) continue
-    if (i === 0 && /^"?address"?\s*[,\t]/i.test(line)) continue
+    if (i === 0 && /^"?address"?\s*([,\t]|$)/i.test(line)) continue
     const parts = line.split(/\s*[,\t]\s*/)
     const recipient = parts[0]?.replace(/^"|"$/g, '').trim() ?? ''
-    const amount = parts[1]?.replace(/^"|"$/g, '').trim() ?? ''
-    if (parts.length !== 2 || !recipient || !amount) {
+    const own = parts[1]?.replace(/^"|"$/g, '').trim() ?? ''
+    if (each !== undefined && own) {
+      errors.push({ line: i + 1, text: line, reason: `Has its own amount, but everyone gets ${each}` })
+      continue
+    }
+    const amount = each ?? own
+    if (parts.length > 2 || (each === undefined && parts.length !== 2) || !recipient || !amount) {
       errors.push({ line: i + 1, text: line, reason: isNft ? 'Expected recipient,tokenId' : 'Expected recipient,amount' })
       continue
     }
@@ -71,6 +81,8 @@ export type BatchRequest = {
   /** The recipients, one "recipient,amount" line each. */
   text: string
   asset: BatchAsset
+  /** One amount for everyone: the lines are then recipients alone. Not for NFTs. */
+  each?: string | undefined
   /** Approve the distributor for every token (maxUint256), not just this batch's total. ERC-20 only. */
   approveMax?: boolean | undefined
   rpcUrl?: string | undefined
@@ -90,14 +102,22 @@ export type BatchPlan = Plan & {
   feeWei: string
 }
 
+/** Fails when one amount for everyone isn't an amount, or the batch is NFTs, each of which goes to one person. */
+export function checkEach(each: string | undefined, isNft: boolean): void {
+  if (each === undefined) return
+  if (isNft) throw new AppError('INVALID_INPUT', "Everyone can't get the same NFT: write one \"recipient,tokenId\" per line")
+  parseAmount(each, 255, 'It')
+}
+
 /** Parses the lines and fails with every bad line listed, or none. */
-function checkedRecipients(text: string, isNft: boolean): ParsedRecipient[] {
-  const { valid, errors } = parseRecipients(text, isNft)
+function checkedRecipients(text: string, isNft: boolean, each: string | undefined): ParsedRecipient[] {
+  checkEach(each, isNft)
+  const { valid, errors } = parseRecipients(text, isNft, each)
   if (errors.length) {
     const shown = errors.slice(0, 5).map((e) => `line ${e.line}: ${e.reason} (${e.text})`)
     throw new AppError('INVALID_INPUT', `${errors.length} line${errors.length === 1 ? '' : 's'} can't be read: ${shown.join('; ')}${errors.length > 5 ? '; …' : ''}`)
   }
-  if (!valid.length) throw new AppError('INVALID_INPUT', 'No recipients: write one "recipient,amount" per line')
+  if (!valid.length) throw new AppError('INVALID_INPUT', `No recipients: write one ${each === undefined ? '"recipient,amount"' : 'recipient'} per line`)
   return valid
 }
 
@@ -119,7 +139,7 @@ async function distributorFee(network: Network): Promise<bigint> {
 export async function buildBatchSend(request: BatchRequest): Promise<BatchPlan> {
   const { chain, rpcUrl, asset } = request
   const isNft = asset.kind === 'erc721'
-  const lines = checkedRecipients(request.text, isNft)
+  const lines = checkedRecipients(request.text, isNft, request.each?.trim())
   const from = await ownerAddress(request.from, chain, rpcUrl)
   report(`Resolving ${lines.length} recipient${lines.length === 1 ? '' : 's'}…`)
   const resolved = await Promise.all(

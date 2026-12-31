@@ -3,7 +3,7 @@ import { getAddress, maxUint256, parseEther } from 'viem'
 import { PERMIT2 } from '../src/lib/approvals'
 import { BATCH_DISTRIBUTOR } from '../src/lib/batch'
 import { addContact, loadContacts } from '../src/lib/contacts'
-import { setAccount } from '../src/lib/account'
+import { recentAccounts, setAccount } from '../src/lib/account'
 import { loadSettings, setRpc } from '../src/lib/settings'
 import { loadWallets } from '../src/lib/wallets'
 import { ZROUTER } from '../src/lib/swap'
@@ -26,7 +26,7 @@ const CANCEL = Symbol('clack:cancel')
 const script: Answer[] = []
 const shown: string[] = []
 
-/** An option, by the start of its label; for a searchable list, after typing `search`. */
+/** An option, by the start of its label; for a searchable list, after typing `search`. An empty label is Enter: whatever is first. */
 const pick = (label: string, search?: string): Answer => ({ pick: label, typed: search })
 const type = (text: string): Answer => ({ type: text })
 const confirm = (value: boolean): Answer => ({ confirm: value })
@@ -41,7 +41,7 @@ function next(prompt: string): Answer {
   return answer
 }
 
-function choice(message: string, options: Option[], matches?: (text: string, option: Option) => boolean): number | typeof CANCEL {
+function choice(message: string, options: Option[] | ((this: { userInput: string }) => Option[])): number | typeof CANCEL {
   const answer = next(message)
   if (answer === ESC) {
     shown.push(`? ${message} → esc`)
@@ -49,7 +49,7 @@ function choice(message: string, options: Option[], matches?: (text: string, opt
   }
   if (!('pick' in answer)) throw new Error(`"${message}" is a list, but the script answers ${JSON.stringify(answer)}`)
   const filter = answer.typed
-  const listed = filter && matches ? options.filter((o) => matches(filter, o)) : options
+  const listed = typeof options === 'function' ? options.call({ userInput: filter ?? '' }) : options
   const found = listed.find((o) => o.label?.startsWith(answer.pick))
   if (!found) throw new Error(`"${message}" lists no "${answer.pick}": ${listed.map((o) => o.label).join(' | ')}`)
   if (filter) shown.push(`? ${message} (typed "${filter}": ${listed.map((o) => o.label).join(' | ')})`)
@@ -78,7 +78,7 @@ void mock.module('@clack/prompts', () => ({
   S_BAR: '│',
   isCancel: (value: unknown) => value === CANCEL,
   select: async (o: { message: string; options: Option[] }) => choice(o.message, o.options),
-  autocomplete: async (o: { message: string; options: Option[]; filter?: (text: string, option: Option) => boolean }) => choice(o.message, o.options, o.filter),
+  autocomplete: async (o: { message: string; options: (this: { userInput: string }) => Option[] }) => choice(o.message, o.options),
   text: async (o: { message: string; validate?: (value: string | undefined) => string | Error | undefined }) => textAnswer(o.message, o.validate),
   path: async (o: { message: string }) => textAnswer(o.message),
   confirm: async (o: { message: string }) => {
@@ -96,7 +96,7 @@ void mock.module('@clack/prompts', () => ({
     cancel: (message: string) => shown.push(`✗ ${clean(message)}`),
   }),
   log: { message: logTo('log'), info: logTo('info'), success: logTo('success'), warn: logTo('warn'), error: logTo('error') },
-  note: (body: string, title: string) => shown.push(`[${title}]\n${Bun.stripANSI(body)}`),
+  note: (body: string, title = '') => shown.push(`[${title}]\n${Bun.stripANSI(body)}`),
   intro: () => {},
   outro: (message: string) => shown.push(`bye: ${message}`),
 }))
@@ -134,6 +134,7 @@ async function start({ account = true }: { account?: boolean } = {}) {
     },
     nfts: { [BAYC]: { name: 'BoredApeYachtClub', symbol: 'BAYC', owners: { '7': VITALIK } } },
     quote: { amountOut: 3_000_000_000n },
+    etherPrice: 2000n,
   })
   await setRpc('ethereum', chain.url)
   if (account) await setAccount(VITALIK)
@@ -235,7 +236,7 @@ describe('the menus', () => {
       type('gm'),
       pick('Back to the menu'),
     )
-    expect(out).toContain('! Amount of ETH: "lots" → A positive amount, like 0.5')
+    expect(out).toContain('! Amount of ETH (10 held: a number, a share like 50%, or max): "lots" → A number above zero like 0.5, a share like 50%, or max')
     expect(out).toContain('[Send 0.5 ETH to alice with a message]')
     expect(out).toContain(`  to     ${ALICE}`)
     expect(out).toContain('info: ethmetal holds no keys and sends nothing.')
@@ -243,10 +244,10 @@ describe('the menus', () => {
 
   test('send a held token, found by typing part of its name', async () => {
     const state = await start()
-    const out = await walk(() => sendMenu(state), pick('A token'), pick('USDC', 'usd'), type(BOB), type('25'), pick('Back to the menu'))
-    // "Another token…" stays listed whatever is typed.
-    expect(out).toContain('? Which token? Type to narrow the list (typed "usd": Another token… | USDC)')
-    expect(out).toContain('? Amount of USDC → 25')
+    const out = await walk(() => sendMenu(state), pick('A token'), pick('', 'usd'), type(BOB), type('25'), pick('Back to the menu'))
+    // "Another token…" stays listed whatever is typed, after what matches, so Enter takes the match.
+    expect(out).toContain('? Which token? Type to narrow the list (typed "usd": USDC | Another token…)')
+    expect(out).toContain('? Amount of USDC (1000 held: a number, a share like 50%, or max) → 25')
     expect(out).toContain(`[Send 25 USDC to ${BOB}]`)
   })
 
@@ -255,6 +256,8 @@ describe('the menus', () => {
     const out = await walk(
       () => batchMenu(state),
       pick('ETH'),
+      type(''),
+      pick('Show me an example'),
       pick('Type them here'),
       type(`${ALICE},1`),
       type('bob,two'), // a bad line is caught on the spot, not after the blank line
@@ -262,6 +265,7 @@ describe('the menus', () => {
       type(''),
       pick('Back to the menu'),
     )
+    expect(out).toContain('[recipients.csv]\n# One line each.')
     expect(out).toContain('! Line 2: recipient,amount (blank to finish): "bob,two" → Invalid amount')
     expect(out).toContain(`1 ETH → ${ALICE}`)
     expect(out).toContain(`2 ETH → ${BOB}`)
@@ -269,14 +273,52 @@ describe('the menus', () => {
     expect(out).toContain('[Send 3 ETH to 2 recipients]')
   })
 
-  test('swap from ETH when Sell is left empty, through the best route', async () => {
+  test('batch the same amount to everyone, from recipients alone', async () => {
     const state = await start()
-    const out = await walk(() => swapMenu(state), type(''), type('USDC'), type('1'), type(''), pick('Best: zFi'), pick('Back to the menu'))
-    expect(out).toContain('? Sell: token symbol or address (Enter for ETH) → ')
+    const out = await walk(() => batchMenu(state), pick('A token'), pick('', 'usdc'), type('none'), type('20'), pick('Type them here'), type(`${ALICE},5`), type(ALICE), type(BOB), type(''), confirm(false), pick('Back to the menu'))
+    expect(out).toContain('! The same amount for everyone?')
+    // A plan's summary too long for the box's title goes inside it.
+    expect(await walk(() => sendMenu(state), pick('ETH'), type(BOB), type('0.123456789012345678'), type('gm'), pick('Back to the menu'))).toContain(`[]\nSend 0.123456789012345678 ETH to ${BOB} with a message\n\nFrom`)
+    expect(out).toContain('Has its own amount, but everyone gets 20')
+    expect(out).toContain("40 USDC to 2 recipients, plus the distributor's fee")
+  })
+
+  test('batch NFTs from a collection held, with its ids to hand', async () => {
+    const state = await start()
+    const out = await walk(() => batchMenu(state), pick('NFTs'), pick('Bored Ape'), pick('Type them here'), type(`${ALICE},7`), type(''), pick('Back to the menu'))
+    expect(out).toMatch(/\[Your Bored ?Ape ?Yacht ?Club\]\n#7/)
+    expect(out).toContain(`BAYC #7 → ${ALICE}`)
+  })
+
+  test('swap from ETH through the best route, after looking inside it', async () => {
+    const state = await start()
+    const out = await walk(() => swapMenu(state), pick('', 'eth'), pick('', 'usdc'), type('1'), pick('0.5%'), pick('Look inside a route…'), pick('Best: zFi'), pick('Back to the menu'))
+    expect(out).toContain('? Amount of ETH to sell (10 held: a number, a share like 50%, or max) → 1')
     expect(out).toContain('★ zFi: 3000 USDC via V3')
+    expect(out).toMatch(new RegExp(`\\[Route\\]\\nzFi: 1 ETH to about 3000 USDC[\\s\\S]* to +${ZROUTER}`))
     expect(out).toContain('[Swap 1 ETH for about 3000 USDC through zFi (slippage 0.5%)]')
     // From ETH, there is nothing to approve: one step.
     expect(out).not.toContain('Step 2')
+  })
+
+  test('swap half of a held token, with slippage of its own, saying an approval comes first', async () => {
+    const state = await start()
+    const out = await walk(() => swapMenu(state), pick('WETH'), pick('Another token…'), type(USDC), type('50%'), pick('Another…'), type('2'), pick('Best: zFi'), confirm(false), pick('Back to the menu'))
+    expect(out).toContain('0.5 WETH to USDC, slippage 2')
+    expect(out).toContain('zFi may spend 0 WETH now, so an approval comes first.')
+    expect(out).toContain('[Swap 0.5 WETH for about 3000 USDC through zFi (slippage 2%)]')
+    expect(out).toContain('Step 2')
+  })
+
+  test('go back to an account used before, and take one off the list', async () => {
+    const state = await start()
+    await setAccount(ALICE)
+    await setAccount(BOB)
+    const { accountMenu } = await import('../src/menu/settings')
+    const out = await walk(() => accountMenu({ ...state, account: getAddress(BOB) }), pick('Go back to a recent one…'), pick(VITALIK))
+    expect(out).toContain(`✓ Acting as ${VITALIK}`)
+    await walk(() => accountMenu({ ...state, account: getAddress(VITALIK) }), pick('Take one off the recent list…'), pick(ALICE))
+    expect(recentAccounts().map((r) => r.address)).toEqual([VITALIK, BOB].map((a) => getAddress(a)))
   })
 
   test('find live approvals and revoke the unlimited ones', async () => {

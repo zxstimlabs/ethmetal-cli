@@ -1,12 +1,13 @@
 import { type Address, encodeFunctionData, erc20Abi, erc721Abi, formatUnits, isAddressEqual, stringToHex } from 'viem'
 import { ownerAddress, resolveAddress } from './account'
-import { parseAmount, parseTokenId } from './amounts'
+import { parseTokenId } from './amounts'
 import { type ChainName, chains } from './chains'
 import { AppError } from './errors'
-import { type Client, connect, type Network, rpc, type Target } from './network'
+import { type Client, connect, estimate, type Network, rpc, type Target } from './network'
 import { type Call, type Plan, preparePlan } from './plan'
 import { report } from './progress'
-import { findNft, findToken } from './tokens'
+import { amountFrom, balanceOf, needFunds, networkFee, parseWanted } from './spend'
+import { findNft, findToken, nativeToken } from './tokens'
 
 // The web app's Send page, single sends: ETH (optionally with a message as
 // its data), an ERC-20 token, or an ERC-721 NFT. Each comes out as a plan
@@ -18,7 +19,7 @@ export type SendRequest = {
   from?: string | undefined
   /** The recipient: an address, ENS name or contact. */
   to: string
-  /** Decimal amount, in the token's unit. */
+  /** Decimal amount in the token's unit, a share of what's held ("50%"), or "max". */
   amount: string
   /** Token symbol or contract address; the native currency when omitted. */
   token?: string | undefined
@@ -44,26 +45,29 @@ export async function buildSend(request: SendRequest): Promise<Plan> {
     if (request.message !== undefined && new TextEncoder().encode(request.message).length > MESSAGE_MAX_BYTES) {
       throw new AppError('INVALID_INPUT', `The message is longer than ${MESSAGE_MAX_BYTES} bytes`)
     }
-    const { symbol, decimals } = chains[chain].nativeCurrency
-    const value = parseAmount(request.amount, decimals, symbol)
+    const eth = nativeToken(chain)
+    const { symbol, decimals } = eth
+    const wanted = parseWanted(request.amount, decimals, symbol)
     report(`Reading the ${symbol} balance…`)
-    const balance = await rpc(() => network.client.getBalance({ address: from.address }))
-    if (balance < value) {
-      throw new AppError('INSUFFICIENT_FUNDS', `${from.address} has ${formatUnits(balance, decimals)} ${symbol}, less than ${request.amount}`)
-    }
+    const held = { owner: from.address, raw: await balanceOf(network, from.address, eth), symbol, decimals }
     const data = request.message ? stringToHex(request.message) : '0x'
-    summary = `Send ${request.amount} ${symbol} to ${recipient}${request.message ? ' with a message' : ''}`
+    const value = await amountFrom(wanted, held, async () => {
+      // One wei stands in for the amount: what it costs to send doesn't depend on it.
+      const gas = await estimate(() => network.client.estimateGas({ account: from.address, to: to.address, value: 1n, data }))
+      return networkFee(network, gas)
+    }).catch((error: unknown) => explainRefusal(network, to, request.message ? `${symbol} sent with a message` : symbol, error))
+    needFunds(held, value)
+    summary = `Send ${formatUnits(value, decimals)} ${symbol} to ${recipient}${request.message ? ' with a message' : ''}`
     call = { to: to.address, value, data, description: summary }
   } else {
     if (request.message) throw new AppError('INVALID_INPUT', 'A message goes only with ETH, not with a token')
     const token = await findToken(chain, request.token, rpcUrl)
-    const amount = parseAmount(request.amount, token.decimals, token.symbol)
+    const wanted = parseWanted(request.amount, token.decimals, token.symbol)
     report(`Reading the ${token.symbol} balance…`)
-    const balance = await rpc(() => network.client.readContract({ address: token.address, abi: erc20Abi, functionName: 'balanceOf', args: [from.address] }))
-    if (balance < amount) {
-      throw new AppError('INSUFFICIENT_FUNDS', `${from.address} has ${formatUnits(balance, token.decimals)} ${token.symbol}, less than ${request.amount}`)
-    }
-    summary = `Send ${request.amount} ${token.symbol} to ${recipient}`
+    const held = { owner: from.address, raw: await balanceOf(network, from.address, token), symbol: token.symbol, decimals: token.decimals }
+    const amount = await amountFrom(wanted, held)
+    needFunds(held, amount)
+    summary = `Send ${formatUnits(amount, token.decimals)} ${token.symbol} to ${recipient}`
     call = { to: token.address, value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to.address, amount] }), description: summary }
     return preparePlan(network, from.address, summary, [call], { estimateGas: request.estimateGas ?? true })
   }

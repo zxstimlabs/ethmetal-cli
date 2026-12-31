@@ -61,4 +61,4 @@ const WRAPPED_ETHER: Record<ChainName, string> = {
 }
 
 /** Whether an asset is ether, wrapped or not: priced from Uniswap's pools, not by the token price service. */
-export const isEther = (asset: Asset): boolean => asset.address === null || asset.address.toLowerCase() === WRAPPED_ETHER[asset.chain]
+export const isEther = (asset: Pick<Asset, 'chain' | 'address'>): boolean => asset.address === null || asset.address.toLowerCase() === WRAPPED_ETHER[asset.chain]

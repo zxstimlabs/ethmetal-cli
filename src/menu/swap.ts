@@ -1,50 +1,75 @@
 import { chains } from '../lib/chains'
-import { buildSwap, getSwapQuote, slippageToBps } from '../lib/swap'
-import { NATIVE_ADDRESS } from '../lib/tokens'
-import { quoteLines } from '../lib/text'
-import { checkAmount } from './funds'
-import { ask, choose, type MenuState, needAccount, p, run, yes } from './kit'
+import { buildSwap, defaultSlippage, findRoute, getSwapQuote, slippageToBps, type SwapQuote } from '../lib/swap'
+import { knownTokens, NATIVE_ADDRESS } from '../lib/tokens'
+import { quoteLines, routeLines, routeNotes } from '../lib/text'
+import { askAmount, pickHeld } from './funds'
+import { ask, choose, type MenuState, needAccount, p, run, search, validator, yes } from './kit'
 import { showPlan } from './plan'
 
-/** A slippage in percent, or blank for the pair's default; or why it isn't one. */
-function checkSlippage(text: string): string | undefined {
-  if (!text.trim()) return undefined
-  try {
-    slippageToBps(text.trim().replace(/%$/, ''))
-    return undefined
-  } catch {
-    return 'A percentage from 0 to 20, like 0.5'
+/** The web app's slippage presets, in percent. */
+const SLIPPAGES = ['0.02', '0.1', '0.5', '1']
+
+/** What to buy: ETH and every known token on the chain, or any other by address. */
+async function pickBuy(state: MenuState, sold: string): Promise<{ query: string; symbol: string }> {
+  const { id, nativeCurrency } = chains[state.chain]
+  const known = [{ address: NATIVE_ADDRESS, symbol: nativeCurrency.symbol, name: nativeCurrency.name }, ...knownTokens(id)].filter((t) => t.address !== sold)
+  const picked = await search(
+    'Buy which? Type to narrow the list',
+    known.map((t) => ({ value: t, label: t.symbol, hint: t.address === NATIVE_ADDRESS ? t.name : `${t.name} · ${t.address}` })),
+    { value: null, label: 'Another token…', hint: 'contract address' },
+  )
+  if (picked) return { query: picked.address, symbol: picked.symbol }
+  const query = await ask('Token to buy: symbol or contract address')
+  return { query, symbol: query.toUpperCase() }
+}
+
+async function pickSlippage(symbolIn: string, symbolOut: string): Promise<string> {
+  const usual = defaultSlippage(symbolIn, symbolOut)
+  const picked = await choose('Slippage: the most the price may move against you before the swap fails', [
+    { value: usual, label: `${usual}%`, hint: 'the usual for this pair' },
+    ...SLIPPAGES.filter((s) => Number(s) !== Number(usual)).map((s) => ({ value: s, label: `${s}%` })),
+    { value: '', label: 'Another…' },
+  ])
+  return picked || ask('Slippage, in percent', { placeholder: usual, validate: validator(slippageToBps) })
+}
+
+/** The route to build, after looking inside as many as wanted: undefined for none. */
+async function pickRoute(quote: SwapQuote): Promise<string | undefined> {
+  const routes = quote.routes.map((r, i) => ({ value: r.aggregator, label: `${i === 0 ? 'Best: ' : ''}${r.aggregator}`, hint: [`${r.amountOut} ${quote.tokenOut.symbol}`, ...routeNotes(quote, r)].join(' · ') }))
+  for (;;) {
+    const next = await choose('Build the swap?', [...routes, { value: 'inspect', label: 'Look inside a route…', hint: 'who to approve, and the transaction' }, { value: '', label: 'No, back to the menu' }])
+    if (next !== 'inspect') return next || undefined
+    const inside = quote.routes.length === 1 ? quote.best.aggregator : await choose('Which route?', routes)
+    p.note(routeLines(quote, findRoute(quote, inside), { whole: false }).join('\n'), 'Route')
   }
 }
 
 /**
- * The web app's Swap page: quotes from zFi (on-chain) and, with the ETHmetal
- * API, the aggregators, best first; then the plan for the best or a chosen route.
+ * The web app's Swap page: quotes from Uniswap's pools and zFi (on-chain) and,
+ * with the ETHmetal API, the aggregators, best first; then the plan for the
+ * best or a chosen route.
  */
 export async function swapMenu(state: MenuState): Promise<void> {
   const from = await needAccount(state)
-  const native = chains[state.chain].nativeCurrency.symbol
-  const tokenIn = await ask(`Sell: token symbol or address (Enter for ${native})`, { fallback: native })
-  const tokenOut = await ask('Buy: token symbol or address', { placeholder: 'USDC' })
-  const amount = await ask(`How much ${tokenIn.toUpperCase()} to sell`, { placeholder: '1', validate: checkAmount })
-  const slippage = await ask('Slippage, in percent (blank: 0.1 between stablecoins, 0.5 with ETH or a major, else 1.0)', { optional: true, validate: checkSlippage })
-  const request = { chain: state.chain, from, tokenIn, tokenOut, amount, slippage: slippage || undefined }
+  const sell = await pickHeld(state, from, 'Sell which?', { ether: true })
+  const buy = await pickBuy(state, sell.query)
+  const amount = await askAmount(sell.symbol, sell.balance, 'to sell')
+  const slippage = await pickSlippage(sell.symbol, buy.symbol)
+  const request = { chain: state.chain, from, tokenIn: sell.query, tokenOut: buy.query, amount, slippage }
   const quote = await run(
-    `Getting quotes for ${amount} ${tokenIn} to ${tokenOut}…`,
+    `Getting quotes for ${sell.symbol} to ${buy.symbol}…`,
     () => getSwapQuote(request),
     (q) => `${q.routes.length} route${q.routes.length === 1 ? '' : 's'}; best: ${q.best.amountOut} ${q.tokenOut.symbol} through ${q.best.aggregator}`,
   )
   p.note(quoteLines(quote).join('\n'), 'Quote')
-  const route = await choose('Build the swap?', [
-    ...quote.routes.map((r, i) => ({ value: r.aggregator, label: `${i === 0 ? 'Best: ' : ''}${r.aggregator}`, hint: `${r.amountOut} ${quote.tokenOut.symbol}` })),
-    { value: '', label: 'No, back to the menu' },
-  ])
+  const route = await pickRoute(quote)
   if (!route) return
-  const approveMax = quote.tokenIn.address === NATIVE_ADDRESS ? false : await yes(`If an approval is needed, approve any amount of ${quote.tokenIn.symbol} (not just this swap)?`, false)
+  const needsApproval = findRoute(quote, route).needsApproval !== false
+  const approveMax = needsApproval ? await yes(`An approval comes first. Approve any amount of ${quote.tokenIn.symbol} (not just this swap)?`, false) : false
   const plan = await run(
     `Building the swap through ${route}…`,
-    // Quoted again, so the calldata is fresh.
-    () => buildSwap({ ...request, slippage: quote.slippage, route, approveMax }),
+    // Quoted again, so the calldata is fresh. The amount is the one that was shown, even for a share.
+    () => buildSwap({ ...request, amount: quote.amountIn, route, approveMax }),
     (s) => `About ${s.route.amountOut} ${s.quote.tokenOut.symbol} through ${s.route.aggregator}`,
   )
   await showPlan(plan)

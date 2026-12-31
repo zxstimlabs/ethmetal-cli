@@ -1,4 +1,4 @@
-import { clearAccount, setAccount } from '../lib/account'
+import { clearAccount, forgetRecent, recentAccounts, setAccount } from '../lib/account'
 import { type ChainName, chainNames, chains } from '../lib/chains'
 import { addContact, checkContactName, loadContacts, removeContact, searchContacts } from '../lib/contacts'
 import { hostOf } from '../lib/progress'
@@ -12,8 +12,12 @@ const checkUrl = (v: string) => validateUrl(v) ?? undefined
 export async function accountMenu(state: MenuState): Promise<void> {
   if (state.account) p.note(state.account, 'The account')
   else p.log.info('No account is set. ethmetal acts as an address, view-only: no key needed. Reads default to it, and transactions are built from it, unsigned, for your wallet to sign.')
+  // The one in use needs no picking.
+  const recent = recentAccounts().filter((r) => r.address !== state.account)
+  const recentChoices = recent.map((r) => ({ value: r.address, label: r.ensName ?? r.address, ...(r.ensName ? { hint: r.address } : {}) }))
   const action = await choose('Account', [
     { value: 'set', label: state.account ? 'Change the account…' : 'Set the account…', hint: 'address, ENS name or contact' },
+    ...(recent.length ? [{ value: 'recent', label: 'Go back to a recent one…', hint: recent.length === 1 ? '1 address' : `${recent.length} addresses` }, { value: 'forget', label: 'Take one off the recent list…' }] : []),
     ...(state.account ? [{ value: 'clear', label: 'Forget the account' }] : []),
     { value: 'back', label: 'Back' },
   ])
@@ -23,7 +27,12 @@ export async function accountMenu(state: MenuState): Promise<void> {
     p.log.success('Forgot the account')
     return
   }
-  const target = await ask('Address, ENS name or contact', { placeholder: 'vitalik.eth' })
+  if (action === 'forget') {
+    const gone = forgetRecent(await choose('Take which off?', recentChoices))
+    p.log.success(`Took ${gone.ensName ?? gone.address} off the recent list`)
+    return
+  }
+  const target = action === 'recent' ? await choose('Act as which?', recentChoices) : await ask('Address, ENS name or contact', { placeholder: 'vitalik.eth' })
   const resolved = await run(`Resolving ${target}…`, () => setAccount(target), (t) => `Acting as ${t.address}`)
   if (resolved.ensName) p.log.info(`${resolved.ensName} is ${resolved.address}`)
 }
@@ -68,7 +77,7 @@ export async function settingsMenu(state: MenuState): Promise<void> {
   const action = await choose<SettingsAction>('Settings', [
     { value: 'chain', label: 'Default chain', hint: state.chain },
     { value: 'ui', label: 'What `ethmetal` alone opens', hint: settings.ui === 'menu' ? 'these menus' : 'the full-screen app' },
-    { value: 'api', label: 'ETHmetal API', hint: api ? hostOf(api) : 'not set: swaps quote through zFi only, and no USD prices' },
+    { value: 'api', label: 'ETHmetal API', hint: api ? hostOf(api) : 'not set: swaps quote through Uniswap and zFi' },
     { value: 'rpc', label: 'RPCs', hint: custom ? `${custom} custom` : 'rpc.zxstim.com for every chain' },
     { value: 'public', label: 'Public servers', hint: publicServers ? "on, when rpc.zxstim.com doesn't answer" : 'off' },
     { value: 'prices', label: 'Token prices', hint: tokenPrices ? 'on, from DefiLlama' : 'off' },
@@ -116,7 +125,7 @@ export async function settingsMenu(state: MenuState): Promise<void> {
 }
 
 async function apiMenu(current: string | undefined): Promise<void> {
-  p.log.info('The ETHmetal API (unitmetal-api) adds off-chain swap aggregators (KyberSwap, 1inch, 0x…) and USD prices. Without it, swaps quote through zFi only.')
+  p.log.info('The ETHmetal API (unitmetal-api) adds off-chain swap aggregators (KyberSwap, 0x…) to the quotes, and its prices are used for balances. Without it, swaps quote through Uniswap and zFi.')
   if (process.env.ETHMETAL_API_URL) p.log.warn(`ETHMETAL_API_URL is set (${hostOf(process.env.ETHMETAL_API_URL)}): it wins over the saved URL.`)
   const action = await choose('ETHmetal API', [
     { value: 'set', label: current ? 'Change the URL…' : 'Set the URL…' },

@@ -2,7 +2,6 @@ import { z } from 'incur'
 import { type Address, encodeFunctionData, erc20Abi, formatUnits, getAddress, type Hex, isAddress, isHex, maxUint256 } from 'viem'
 import { ZQUOTER_ABI } from './abis/zquoter-abi'
 import { ownerAddress } from './account'
-import { parseAmount } from './amounts'
 import { API_CHAIN_SLUG, callApi } from './api'
 import { type ChainName } from './chains'
 import { AppError } from './errors'
@@ -10,19 +9,23 @@ import { connect, type Network, rpc } from './network'
 import { type Call, type Plan, preparePlan } from './plan'
 import { report } from './progress'
 import { apiUrl } from './settings'
-import { findAsset, NATIVE_ADDRESS, type TokenListToken } from './tokens'
+import { amountFrom, balanceOf, needFunds, networkFee, parseWanted } from './spend'
+import { findAsset, knownTokens, NATIVE_ADDRESS, type TokenListToken } from './tokens'
+import { uniswapCall, uniswapRoutes, viaText } from './uniswap'
 
-// The web app's Swap page. Quotes come from two sources, side by side:
+// The web app's Swap page. Quotes come from three sources, side by side:
 //
+// - Uniswap, on-chain: its own V3 and V2 pools (uniswap.ts).
 // - zFi, on-chain: zQuoter's buildBestSwapViaETHMulticall (a view call)
-//   weighs every venue (Uniswap V2/V3/V4, SushiSwap, zAMM, Curve, Lido, WETH),
+//   weighs many venues (Uniswap V2/V3/V4, SushiSwap, zAMM, Curve, Lido, WETH),
 //   with a hop through ETH when that's better, and returns calldata for
-//   zRouter with the slippage limit baked in.
-// - Off-chain aggregators (KyberSwap, 1inch, 0x, Velora, Uniswap…) through
-//   the ETHmetal API's POST /swapagg/{chain}, when the API is set.
+//   zRouter with the slippage limit baked in. It fails on some pairs' own
+//   pools (ETH and USDC, for one) and then goes a worse way round.
+// - Off-chain aggregators (KyberSwap, 0x, Uniswap's API) through the ETHmetal
+//   API's POST /swapagg/{chain}, when the API is set.
 //
-// Routes compare on amountOut, and the best is picked unless one is named.
-// ERC-20 input needs the route's approval target approved first.
+// Routes compare on what arrives, after any fee, and the best is picked unless
+// one is named. ERC-20 input needs the route's approval target approved first.
 
 export const ZQUOTER: Address = '0x9909861aa515afbce9d36c532eae7e0ebf804034'
 export const ZROUTER: Address = '0x000000000000FB114709235f1ccBFfb925F600e4'
@@ -60,17 +63,24 @@ export function slippageToBps(slippage: string): number {
 // ── Routes ───────────────────────────────────────────────────────────────────
 
 export type SwapRoute = {
-  /** zFi, or the aggregator's name (kyberswap, oneInch…). */
+  /** "Uniswap V3", "Uniswap V2", "zFi", or the aggregator's name (kyberswap, zerox-swap…). */
   aggregator: string
   /** Expected output, decimal and in tokenOut's smallest unit. */
   amountOut: string
   amountOutRaw: string
-  /** What the route goes through, when the source says (zFi: the winning AMM). */
+  /** What the route goes through, when the source says: the pools, or zFi's winning AMM. */
   via: string | null
-  /** Price impact in basis points, when the aggregator reports one. */
+  /** Price impact in basis points, when it's known. */
   priceImpactBps: number | null
+  /** What the route's operator takes, in basis points: already out of the amounts here. */
+  feeBps: number
   /** The address that must be allowed to spend ERC-20 input. */
   approvalTarget: Address
+  /** How much of the input it may spend now, decimal and raw: null for ETH, which needs no approval, or when it couldn't be read. */
+  allowance: string | null
+  allowanceRaw: string | null
+  /** Whether an approval has to come first: null when the allowance couldn't be read. */
+  needsApproval: boolean | null
   /** The swap transaction: send this. */
   tx: { to: Address; data: Hex; value: string }
 }
@@ -86,6 +96,9 @@ export type SwapQuote = {
   tokenOut: TokenListToken
   amountIn: string
   amountInRaw: string
+  /** What the sender holds of tokenIn, decimal and raw: null when it couldn't be read. */
+  balance: string | null
+  balanceRaw: string | null
   /** Percent, and basis points. */
   slippage: string
   slippageBps: number
@@ -102,7 +115,7 @@ export type QuoteRequest = {
   /** Token symbol or address; ETH (or the zero address) for the native currency. */
   tokenIn: string
   tokenOut: string
-  /** Decimal amount of tokenIn. */
+  /** Decimal amount of tokenIn, a share of what's held ("50%"), or "max". */
   amount: string
   /** Percent; the web app's default for the pair when omitted. */
   slippage?: string | undefined
@@ -111,19 +124,47 @@ export type QuoteRequest = {
 
 /** How long a quote's calldata stays valid: 20 minutes, as the web app sets it. */
 const DEADLINE_SECONDS = 20 * 60
+/** Gas to leave for when all the ETH is sold: more than any swap here should take. */
+const SWAP_GAS = 400_000n
+
+/** A route before its allowance is known. */
+type Offer = Omit<SwapRoute, 'allowance' | 'allowanceRaw' | 'needsApproval'>
+type Trade = { from: Address; tokenIn: TokenListToken; tokenOut: TokenListToken; amountIn: bigint; slippageBps: number }
+
+const deadlineFromNow = () => BigInt(Math.floor(Date.now() / 1000) + DEADLINE_SECONDS)
+
+/** Uniswap's best routes in its own pools, as offers. */
+async function uniswapOffers(network: Network, { from, tokenIn, tokenOut, amountIn, slippageBps }: Trade): Promise<Offer[]> {
+  const known = knownTokens(network.chainId)
+  const symbolOf = (address: Address) => known.find((t) => t.address === address)?.symbol ?? address
+  const routes = await uniswapRoutes(network, { tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn })
+  return routes.map((route) => {
+    const minOut = (route.amountOut * BigInt(10_000 - slippageBps)) / 10_000n
+    const tx = uniswapCall(network.chain, route, { tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn, minOut, recipient: from, deadline: deadlineFromNow() })
+    return {
+      aggregator: `Uniswap ${route.version}`,
+      amountOut: formatUnits(route.amountOut, tokenOut.decimals),
+      amountOutRaw: route.amountOut.toString(),
+      via: viaText(route, symbolOf),
+      priceImpactBps: route.priceImpactBps,
+      feeBps: 0,
+      approvalTarget: tx.to,
+      tx: { ...tx, value: tx.value.toString() },
+    }
+  })
+}
 
 /** zFi's best route, from zQuoter. Throws NO_ROUTE when there's none. */
-async function zfiRoute(network: Network, args: { from: Address; tokenIn: TokenListToken; tokenOut: TokenListToken; amountIn: bigint; slippageBps: number }, decimalsOut: number): Promise<SwapRoute> {
+async function zfiOffer(network: Network, args: Trade): Promise<Offer> {
   const code = await rpc(() => network.client.getCode({ address: ZQUOTER }))
   if (!code || code === '0x') throw new AppError('UNSUPPORTED_CHAIN', `zQuoter isn't deployed on ${network.chain}`)
-  const deadline = BigInt(Math.floor(Date.now() / 1000) + DEADLINE_SECONDS)
   const result = await rpc(() =>
     network.client.readContract({
       address: ZQUOTER,
       abi: ZQUOTER_ABI,
       functionName: 'buildBestSwapViaETHMulticall',
       // to, refundTo, exactOut, tokenIn, tokenOut, swapAmount, slippageBps, deadline, hookPoolFee, hookTickSpacing, hookAddress
-      args: [args.from, args.from, false, args.tokenIn.address, args.tokenOut.address, args.amountIn, BigInt(args.slippageBps), deadline, 0, 0, NATIVE_ADDRESS],
+      args: [args.from, args.from, false, args.tokenIn.address, args.tokenOut.address, args.amountIn, BigInt(args.slippageBps), deadlineFromNow(), 0, 0, NATIVE_ADDRESS],
     }),
   ).catch((error: unknown) => {
     if (error instanceof AppError && /NoRoute|revert/i.test(error.message)) throw new AppError('NO_ROUTE', 'zFi found no route for this pair and amount')
@@ -135,10 +176,11 @@ async function zfiRoute(network: Network, args: { from: Address; tokenIn: TokenL
   if (best.amountOut <= 0n) throw new AppError('NO_ROUTE', 'zFi found no route for this pair and amount')
   return {
     aggregator: 'zFi',
-    amountOut: formatUnits(best.amountOut, decimalsOut),
+    amountOut: formatUnits(best.amountOut, args.tokenOut.decimals),
     amountOutRaw: best.amountOut.toString(),
     via: `${AMM_NAMES[best.source] ?? 'Unknown'}${b.amountOut > 0n ? ' (two hops)' : ''}`,
     priceImpactBps: null,
+    feeBps: 0,
     approvalTarget: ZROUTER,
     tx: { to: ZROUTER, data: multicall, value: msgValue.toString() },
   }
@@ -163,8 +205,11 @@ const SwapAggSchema = z.object({
   status: z.string().optional(),
 })
 
-/** The ETHmetal API's aggregator routes, best first. */
-async function swapAggRoutes(chainId: number, args: { from: Address; tokenIn: TokenListToken; tokenOut: TokenListToken; amountIn: bigint; slippageBps: number }, decimalsOut: number): Promise<SwapRoute[]> {
+/** What the API charges on every aggregator's route, as the web app says on its Swap page. */
+const API_FEE_BPS = 10
+
+/** The ETHmetal API's aggregator routes. */
+async function swapAggOffers(chainId: number, args: Trade): Promise<Offer[]> {
   const slug = API_CHAIN_SLUG[chainId]
   if (!slug) throw new AppError('UNSUPPORTED_CHAIN', 'The aggregators have no route for this chain')
   const result = await callApi(`/swapagg/${slug}`, SwapAggSchema, {
@@ -180,7 +225,7 @@ async function swapAggRoutes(chainId: number, args: { from: Address; tokenIn: To
     }),
   })
   return Object.values(result.routes ?? {})
-    .flatMap((r): SwapRoute[] => {
+    .flatMap((r): Offer[] => {
       let out: bigint
       let value: bigint
       try {
@@ -189,15 +234,20 @@ async function swapAggRoutes(chainId: number, args: { from: Address; tokenIn: To
       } catch {
         return []
       }
+      // Uniswap's API quotes before the fee, which comes out of the swap. The others quote after it.
+      const uniswap = r.name.toLowerCase() === 'uniswap'
+      if (uniswap) out -= (out * BigInt(API_FEE_BPS)) / 10_000n
       if (out <= 0n || !isHex(r.data)) return []
       const router = getAddress(r.routerAddress)
       return [
         {
-          aggregator: r.name,
-          amountOut: formatUnits(out, decimalsOut),
+          // Apart from "Uniswap V3" and "Uniswap V2", which are asked directly.
+          aggregator: uniswap ? 'uniswap-api' : r.name,
+          amountOut: formatUnits(out, args.tokenOut.decimals),
           amountOutRaw: out.toString(),
           via: null,
           priceImpactBps: r.priceImpactBps ?? null,
+          feeBps: API_FEE_BPS,
           // The aggregators use one contract as the spender and the swap target.
           approvalTarget: router,
           tx: { to: router, data: r.data, value: value.toString() },
@@ -206,7 +256,7 @@ async function swapAggRoutes(chainId: number, args: { from: Address; tokenIn: To
     })
 }
 
-const byOutput = (a: SwapRoute, b: SwapRoute) => {
+const byOutput = (a: Offer, b: Offer) => {
   const x = BigInt(a.amountOutRaw)
   const y = BigInt(b.amountOutRaw)
   return x === y ? 0 : x > y ? -1 : 1
@@ -217,50 +267,65 @@ function sourceStatus(source: string, error: unknown): SourceStatus {
   return { source, status: error instanceof AppError && error.code === 'NO_ROUTE' ? 'no-route' : 'failed', message }
 }
 
+/** Each offer with what its spender may spend already. ETH needs no approval. */
+async function withAllowances({ client }: Network, { from, tokenIn, amountIn }: Trade, offers: readonly Offer[]): Promise<SwapRoute[]> {
+  if (tokenIn.address === NATIVE_ADDRESS) return offers.map((o) => ({ ...o, allowance: null, allowanceRaw: null, needsApproval: false }))
+  const spenders = [...new Set(offers.map((o) => o.approvalTarget))]
+  const answers = await client
+    .multicall({ contracts: spenders.map((spender) => ({ address: tokenIn.address, abi: erc20Abi, functionName: 'allowance' as const, args: [from, spender] as const })), allowFailure: true })
+    // A quote is still a quote: building the swap reads the allowance again, and fails there if it can't.
+    .catch(() => [])
+  return offers.map((o) => {
+    const answer = answers[spenders.indexOf(o.approvalTarget)]
+    const allowed = answer?.status === 'success' ? answer.result : null
+    return { ...o, allowance: allowed === null ? null : formatUnits(allowed, tokenIn.decimals), allowanceRaw: allowed === null ? null : allowed.toString(), needsApproval: allowed === null ? null : allowed < amountIn }
+  })
+}
+
 /** Quotes from every source, best first. Fails with NO_ROUTE, saying why, only when no source has one. */
 export async function getSwapQuote(request: QuoteRequest): Promise<SwapQuote> {
   const { chain, rpcUrl } = request
   const from = await ownerAddress(request.from, chain, rpcUrl)
   const [tokenIn, tokenOut] = await Promise.all([findAsset(chain, request.tokenIn, rpcUrl), findAsset(chain, request.tokenOut, rpcUrl)])
   if (tokenIn.address === tokenOut.address) throw new AppError('INVALID_INPUT', `Both sides of the swap are ${tokenIn.symbol}`)
-  const amountIn = parseAmount(request.amount, tokenIn.decimals, tokenIn.symbol)
+  const wanted = parseWanted(request.amount, tokenIn.decimals, tokenIn.symbol)
   const slippage = request.slippage?.trim().replace(/%$/, '') || defaultSlippage(tokenIn.symbol, tokenOut.symbol)
   const slippageBps = slippageToBps(slippage)
   const network = await connect(chain, rpcUrl)
-  const args = { from: from.address, tokenIn, tokenOut, amountIn, slippageBps }
+  report(`Reading the ${tokenIn.symbol} balance…`)
+  // Only a share of it needs the balance to be known: a quote for a number is good without it.
+  const held = await balanceOf(network, from.address, tokenIn).catch((error: unknown) => {
+    if ('exact' in wanted && error instanceof AppError) return null
+    throw error
+  })
+  const amountIn = held === null && 'exact' in wanted ? wanted.exact : await amountFrom(wanted, { owner: from.address, raw: held ?? 0n, symbol: tokenIn.symbol, decimals: tokenIn.decimals }, tokenIn.address === NATIVE_ADDRESS ? () => networkFee(network, SWAP_GAS) : undefined)
+  const trade: Trade = { from: from.address, tokenIn, tokenOut, amountIn, slippageBps }
+  const amount = formatUnits(amountIn, tokenIn.decimals)
 
-  report(`Getting quotes for ${request.amount} ${tokenIn.symbol} to ${tokenOut.symbol}…`)
-  const sources: SourceStatus[] = []
-  const routes: SwapRoute[] = []
-  const zfi = zfiRoute(network, args, tokenOut.decimals).then(
-    (route) => {
-      routes.push(route)
-      sources.push({ source: 'zFi', status: 'ok', message: null })
-    },
-    (error: unknown) => {
-      sources.push(sourceStatus('zFi', error))
-    },
-  )
-  const aggregators = apiUrl()
-    ? swapAggRoutes(network.chainId, args, tokenOut.decimals).then(
-        (found) => {
-          routes.push(...found)
-          sources.push(found.length ? { source: 'aggregators', status: 'ok', message: null } : { source: 'aggregators', status: 'no-route', message: 'No aggregator returned a route' })
-        },
-        (error: unknown) => {
-          sources.push(sourceStatus('aggregators', error))
-        },
-      )
-    : Promise.resolve().then(() => {
-        sources.push({ source: 'aggregators', status: 'skipped', message: 'The ETHmetal API is not set: `ethmetal settings api <url>` adds KyberSwap, 1inch, 0x and more' })
-      })
-  await Promise.all([zfi, aggregators])
-  routes.sort(byOutput)
-  sources.sort((a, b) => a.source.localeCompare(b.source))
+  report(`Getting quotes for ${amount} ${tokenIn.symbol} to ${tokenOut.symbol}…`)
+  const ask = async (source: string, quoting: Promise<Offer[]>): Promise<{ offers: Offer[]; status: SourceStatus }> => {
+    try {
+      const offers = await quoting
+      return { offers, status: offers.length ? { source, status: 'ok', message: null } : { source, status: 'no-route', message: 'No aggregator returned a route' } }
+    } catch (error) {
+      return { offers: [], status: sourceStatus(source, error) }
+    }
+  }
+  const skipped: { offers: Offer[]; status: SourceStatus } = {
+    offers: [],
+    status: { source: 'aggregators', status: 'skipped', message: 'The ETHmetal API is not set: `ethmetal settings api <url>` adds KyberSwap, 0x and Uniswap\'s own router' },
+  }
+  const answers = await Promise.all([
+    ask('Uniswap', uniswapOffers(network, trade)),
+    ask('zFi', zfiOffer(network, trade).then((offer) => [offer])),
+    apiUrl() ? ask('aggregators', swapAggOffers(network.chainId, trade)) : skipped,
+  ])
+  const sources = answers.map((a) => a.status)
+  const routes = await withAllowances(network, trade, answers.flatMap((a) => a.offers).toSorted(byOutput))
   const [best] = routes
   if (!best) {
     const why = sources.filter((s) => s.status !== 'ok').map((s) => `${s.source}: ${s.message}`)
-    throw new AppError('NO_ROUTE', `No route for ${request.amount} ${tokenIn.symbol} to ${tokenOut.symbol} (${why.join('; ')})`)
+    throw new AppError('NO_ROUTE', `No route for ${amount} ${tokenIn.symbol} to ${tokenOut.symbol} (${why.join('; ')})`)
   }
   return {
     chain,
@@ -268,8 +333,10 @@ export async function getSwapQuote(request: QuoteRequest): Promise<SwapQuote> {
     from: from.address,
     tokenIn,
     tokenOut,
-    amountIn: formatUnits(amountIn, tokenIn.decimals),
+    amountIn: amount,
     amountInRaw: amountIn.toString(),
+    balance: held === null ? null : formatUnits(held, tokenIn.decimals),
+    balanceRaw: held === null ? null : held.toString(),
     slippage,
     slippageBps,
     routes,
@@ -278,8 +345,18 @@ export async function getSwapQuote(request: QuoteRequest): Promise<SwapQuote> {
   }
 }
 
+const plain = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/** A quote's route by name: "zfi", "uniswap-v3", or "uniswap" for the best of Uniswap's. */
+export function findRoute(quote: SwapQuote, name: string): SwapRoute {
+  const wanted = plain(name)
+  const route = quote.routes.find((r) => plain(r.aggregator) === wanted) ?? (wanted ? quote.routes.find((r) => plain(r.aggregator).startsWith(wanted)) : undefined)
+  if (!route) throw new AppError('NO_ROUTE', `No ${name.trim()} route for this swap`, { hint: `Routes found: ${quote.routes.map((r) => r.aggregator).join(', ')}` })
+  return route
+}
+
 export type SwapRequest = QuoteRequest & {
-  /** The route to take, by aggregator name (zFi, kyberswap…); the best when omitted. */
+  /** The route to take, by name (Uniswap V3, zFi, kyberswap…); the best when omitted. */
   route?: string | undefined
   /** Approve the route's spender for any amount (maxUint256), not just this swap's. */
   approveMax?: boolean | undefined
@@ -291,25 +368,17 @@ export type SwapPlan = Plan & { quote: SwapQuote; route: SwapRoute }
 /** A swap's plan: an approval first when ERC-20 input needs one, then the swap itself. */
 export async function buildSwap(request: SwapRequest): Promise<SwapPlan> {
   const quote = await getSwapQuote(request)
-  const wanted = request.route?.trim().toLowerCase()
-  const route = wanted ? quote.routes.find((r) => r.aggregator.toLowerCase() === wanted) : quote.best
-  if (!route) {
-    throw new AppError('NO_ROUTE', `No ${request.route} route for this swap`, { hint: `Routes found: ${quote.routes.map((r) => r.aggregator).join(', ')}` })
-  }
+  const route = request.route?.trim() ? findRoute(quote, request.route) : quote.best
   const network = await connect(request.chain, request.rpcUrl)
   const amountIn = BigInt(quote.amountInRaw)
   const { tokenIn, tokenOut, from } = quote
   const calls: Call[] = []
-  report(`Reading the ${tokenIn.symbol} balance…`)
-  if (tokenIn.address === NATIVE_ADDRESS) {
-    const balance = await rpc(() => network.client.getBalance({ address: from }))
-    if (balance < amountIn) throw new AppError('INSUFFICIENT_FUNDS', `${from} has ${formatUnits(balance, tokenIn.decimals)} ${tokenIn.symbol}, less than ${quote.amountIn}`)
-  } else {
-    const [balance, allowance] = await Promise.all([
-      rpc(() => network.client.readContract({ address: tokenIn.address, abi: erc20Abi, functionName: 'balanceOf', args: [from] })),
-      rpc(() => network.client.readContract({ address: tokenIn.address, abi: erc20Abi, functionName: 'allowance', args: [from, route.approvalTarget] })),
-    ])
-    if (balance < amountIn) throw new AppError('INSUFFICIENT_FUNDS', `${from} has ${formatUnits(balance, tokenIn.decimals)} ${tokenIn.symbol}, less than ${quote.amountIn}`)
+  // What the quote couldn't read is read again here: without it, there's no telling whether the swap would work.
+  const balance = quote.balanceRaw === null ? await balanceOf(network, from, tokenIn) : BigInt(quote.balanceRaw)
+  needFunds({ owner: from, raw: balance, symbol: tokenIn.symbol, decimals: tokenIn.decimals }, amountIn)
+  if (tokenIn.address !== NATIVE_ADDRESS) {
+    const allowance =
+      route.allowanceRaw === null ? await rpc(() => network.client.readContract({ address: tokenIn.address, abi: erc20Abi, functionName: 'allowance', args: [from, route.approvalTarget] })) : BigInt(route.allowanceRaw)
     if (allowance < amountIn) {
       calls.push({
         to: tokenIn.address,

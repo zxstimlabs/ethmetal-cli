@@ -1,15 +1,16 @@
 import { describe, expect, test } from 'bun:test'
-import { clearAccount, currentAccount, ownerAddress, setAccount } from '../src/lib/account'
+import { clearAccount, currentAccount, forgetRecent, ownerAddress, recentAccounts, setAccount } from '../src/lib/account'
 import { parseAmount, parseTokenId } from '../src/lib/amounts'
 import { parseRecipients } from '../src/lib/batch'
 import { setRpcServer } from '../src/lib/chains'
 import { addContact, contactAddress, findContact, removeContact, searchContacts } from '../src/lib/contacts'
 import { usdValue } from '../src/lib/prices'
-import { apiUrl, defaultChain, loadSettings, rpcUrlFor, setApiUrl, setDefaultChain, validateUrl } from '../src/lib/settings'
+import { apiUrl, defaultChain, loadSettings, rpcUrlFor, saveAccount, setApiUrl, setDefaultChain, validateUrl } from '../src/lib/settings'
 import { readDoc, writeDoc } from '../src/lib/store'
 import { defaultSlippage, slippageToBps } from '../src/lib/swap'
 import { findAsset, findNft, findToken, isNativeQuery, knownTokens } from '../src/lib/tokens'
 import { z } from 'incur'
+import { getAddress } from 'viem'
 import { ALICE, BOB, errorCode, expectValue, USDC, useTempHome, VITALIK } from './helpers'
 
 useTempHome()
@@ -55,6 +56,34 @@ describe('settings', () => {
     writeDoc('settings', { chain: 'solana' })
     expect(() => loadSettings()).toThrow(expect.objectContaining({ code: 'STORAGE_ERROR' }))
     expect(readDoc('settings', z.unknown(), null)).toEqual({ chain: 'solana' })
+  })
+})
+
+describe('recent accounts', () => {
+  test('are the addresses acted as, latest first, one entry each, and can be forgotten', async () => {
+    await setAccount(VITALIK)
+    await setAccount(BOB)
+    await setAccount(ALICE)
+    await setAccount(VITALIK)
+    expect(recentAccounts().map((r) => r.address)).toEqual([VITALIK, ALICE, BOB].map((a) => getAddress(a)))
+    expect(forgetRecent(BOB.toLowerCase()).address).toBe(getAddress(BOB))
+    expect(await errorCode(Promise.try(() => forgetRecent(BOB)))).toBe('NOT_FOUND')
+    // Forgetting the one in use leaves it the account.
+    forgetRecent(VITALIK)
+    expectValue(currentAccount()?.address).toBe(VITALIK)
+  })
+
+  test('include an account set before the list was kept', async () => {
+    saveAccount(ALICE)
+    expect(recentAccounts()).toEqual([])
+    await setAccount(BOB)
+    expect(recentAccounts().map((r) => r.address)).toEqual([BOB, ALICE].map((a) => getAddress(a)))
+  })
+
+  test('keep only the latest twenty', async () => {
+    for (let i = 1; i <= 22; i++) await setAccount(`0x${i.toString(16).padStart(40, '0')}`)
+    expect(recentAccounts()).toHaveLength(20)
+    expectValue(recentAccounts()[0]?.address).toBe('0x0000000000000000000000000000000000000016')
   })
 })
 

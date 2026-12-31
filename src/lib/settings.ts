@@ -17,7 +17,8 @@ import { readDoc, transact, writeDoc } from './store'
  * - `tokenPrices`: whether tokens are priced (by DefiLlama). On unless turned off.
  * - `apiUrl`: the ETHmetal API (the web app's VITE_UNITMETAL_API_URL), for
  *   off-chain swap aggregators and token prices. Without it, swaps quote
- *   on-chain through zFi only, and balances have no prices.
+ *   on-chain through Uniswap and zFi, and balances are priced as the
+ *   portfolio is.
  * - `ui`: what `ethmetal` with no arguments opens.
  */
 export const SettingsSchema = z.object({

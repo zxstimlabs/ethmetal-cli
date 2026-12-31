@@ -59,13 +59,16 @@ const limited = (host: string) =>
   failure(`${host} is refusing requests for now: too many requests`, { transient: true, weight: 2, hint: 'Try again later, or use your own server: `ethmetal rpc set`.' })
 
 const LIMIT = /rate.?limit|too many requests|quota/i
+/** The server found more logs than it gives in one answer: fewer blocks may fit. Some say it with the code for too many requests. */
+export const TOO_MANY_RESULTS = /more than [\d,]+ (results|logs)|too many (results|logs)|max(imum)? (results|logs)|response size/i
 /** The server lacks the state at that block, or refused a range of logs: more telling than any other failure. */
 const TELLING = /missing trie node|historical state|state .*(not available|unavailable|pruned)|archive|pruned|block range|range (is )?too (large|big|wide)/i
 
 /** What a server's refusal of one request means. A revert is the contract's answer: every server would say the same. */
 function refusal(server: Server, request: Request, { code, message, data }: NonNullable<Answer['error']>): Outcome {
   const host = hostOf(server.url)
-  if (code === 429 || code === -32005 || LIMIT.test(message)) return { failure: limited(host), final: false }
+  const tooMany = TOO_MANY_RESULTS.test(message)
+  if (!tooMany && (code === 429 || code === -32005 || LIMIT.test(message))) return { failure: limited(host), final: false }
   const error = new RpcRequestError({
     body: { method: request.method, params: request.params },
     error: { code, message: plainText(message), ...(data === undefined ? {} : { data }) },
@@ -73,7 +76,7 @@ function refusal(server: Server, request: Request, { code, message, data }: NonN
     url: `https://${host}`,
   })
   const final = code === 3 || /revert|insufficient funds/i.test(message)
-  return { failure: { error, transient: code === -32603 || code === -32002, weight: TELLING.test(message) ? 4 : 3, rests: false }, final }
+  return { failure: { error, transient: code === -32603 || code === -32002, weight: tooMany || TELLING.test(message) ? 4 : 3, rests: false }, final }
 }
 
 function parseAnswers(text: string): Answer[] | undefined {

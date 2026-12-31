@@ -2,6 +2,7 @@ import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
 import { type ApprovalKind, buildRevoke, buildRevokeAll, getApprovals, unreadApprovals } from '../../lib/approvals'
 import type { Plan } from '../../lib/plan'
+import { count } from '../../lib/explain'
 import { Form, type FormValues } from '../components/Form'
 import { Review } from '../components/Review'
 import { moveCursor, ScrollList, useListHeight } from '../components/ScrollList'
@@ -14,7 +15,8 @@ import { errorText } from '../util'
 
 /**
  * The account's live approvals among the pairs ethmetal can check (listed
- * tokens and collections against the known spenders). Enter revokes one.
+ * tokens and collections against the known spenders), or among every one ever
+ * given after a search. Enter revokes one.
  */
 export function ApprovalsPanel() {
   const app = useAppState()
@@ -22,15 +24,16 @@ export function ApprovalsPanel() {
   const flow = usePlanFlow<Plan>()
   const [cursor, setCursor] = useState(0)
   const [tick, setTick] = useState(0)
+  const [search, setSearch] = useState(false)
   const owner = app.account?.address
   const [error, setError] = useState<string>()
-  const loaded = useLoad(`${owner}:${app.chain}:${tick}`, () => getApprovals({ target: owner, chain: app.chain }), { skip: !owner, onError: (e) => setError(errorText(e)) })
+  const loaded = useLoad(`${owner}:${app.chain}:${search}:${tick}`, () => getApprovals({ target: owner, chain: app.chain, search }), { skip: !owner, onError: (e) => setError(errorText(e)) })
   const approvals = loaded.data?.approvals ?? []
   const listing = !flow.plan && !flow.busy
   const unread = loaded.data && unreadApprovals(loaded.data)
   const height = useListHeight(unread ? 21 : 18, { lines: 2, max: 5 })
 
-  useEffect(() => setHint(listing ? '↑↓ move · enter revoke · a revoke all unlimited · r refresh' : undefined), [listing, setHint])
+  useEffect(() => setHint(listing ? '↑↓ move · enter revoke · a revoke all unlimited · s search them all · r refresh' : undefined), [listing, setHint])
 
   useKeys(
     (input, key) => {
@@ -40,11 +43,16 @@ export function ApprovalsPanel() {
         setError(undefined)
         return setTick((t) => t + 1)
       }
+      if (input === 's') {
+        setError(undefined)
+        setCursor(0)
+        return setSearch((on) => !on)
+      }
       const chosen = approvals[cursor]
       if (key.return && chosen) {
         return flow.run({}, 'Checking the approval…', () => buildRevoke({ chain: app.chain, targets: [{ token: chosen.token, spender: chosen.spender, kind: chosen.kind }] }))
       }
-      if (input === 'a' && approvals.some((a) => a.unlimited)) return flow.run({}, 'Checking the approvals…', () => buildRevokeAll({ chain: app.chain, unlimitedOnly: true }))
+      if (input === 'a' && approvals.some((a) => a.unlimited)) return flow.run({}, 'Checking the approvals…', () => buildRevokeAll({ chain: app.chain, unlimitedOnly: true, search }))
     },
     { isActive: active && listing },
   )
@@ -62,8 +70,15 @@ export function ApprovalsPanel() {
   }
   if (flow.busy) return <Busy message={flow.busy} />
   if (!owner) return <Text dimColor>Set the account on the Account page first (e there), or act as one of your wallets (enter in Wallets).</Text>
-  if (error) return <Text color="red">{error}</Text>
-  if (loaded.loading && !loaded.data) return <Busy message={`Checking approvals on ${app.chain}…`} />
+  if (error) {
+    return (
+      <Box flexDirection="column">
+        <Text color="red">{error}</Text>
+        {search && <Text dimColor>s goes back to checking the known spenders.</Text>}
+      </Box>
+    )
+  }
+  if (loaded.loading && !loaded.data) return <Busy message={search ? `Searching every approval ever given on ${app.chain}…` : `Checking approvals on ${app.chain}…`} />
 
   const checked = loaded.data?.checked
   return (
@@ -79,7 +94,7 @@ export function ApprovalsPanel() {
           node: (
             <Box flexDirection="column">
               <Text>
-                <Text bold>{a.tokenSymbol}</Text> <Text color={a.unlimited ? 'red' : undefined}>{a.kind === 'erc20' ? a.allowance : 'all NFTs'}</Text>
+                <Text bold>{a.tokenSymbol}</Text> <Text color={a.unlimited ? 'red' : undefined}>{a.kind === 'erc20' ? (a.allowance ?? `${a.allowanceRaw} units`) : 'all NFTs'}</Text>
                 <Text dimColor> · {a.spenderName ?? 'spender'}</Text>
               </Text>
               <Text dimColor>{a.spender}</Text>
@@ -89,7 +104,9 @@ export function ApprovalsPanel() {
       />
       {checked && (
         <Text dimColor>
-          Checked {checked.tokens} tokens and {checked.collections} collections against {checked.spenders.length} spenders. Revoke any other approval by address (tab).
+          {checked.searched
+            ? "Searched the chain's events for every approval ever given."
+            : `Checked ${count(checked.tokens, 'token')} and ${count(checked.collections, 'collection')} against ${checked.spenders.length} spenders. Revoke any other approval by address (tab).`}
         </Text>
       )}
       {flow.error && <Text color="red">{flow.error}</Text>}

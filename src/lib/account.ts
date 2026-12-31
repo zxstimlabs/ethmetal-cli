@@ -1,9 +1,11 @@
-import { getAddress } from 'viem'
+import { z } from 'incur'
+import { getAddress, isAddress } from 'viem'
 import { type ChainName } from './chains'
 import { contactAddress } from './contacts'
 import { AppError } from './errors'
 import { resolveTarget, type Target } from './network'
 import { loadSettings, saveAccount } from './settings'
+import { readDoc, transact, writeDoc } from './store'
 import { walletAddress } from './wallets'
 
 // The account: the address ethmetal acts as, view-only. Like the web app's
@@ -32,7 +34,9 @@ export function resolveAddress(target: string, chain?: ChainName, rpcUrl?: strin
 /** The saved account, if any, as a Target. */
 export function currentAccount(): Target | undefined {
   const { account } = loadSettings()
-  return account ? { address: getAddress(account), ensName: null, label: null } : undefined
+  if (!account) return undefined
+  const address = getAddress(account)
+  return { address, ensName: recentAccounts().find((r) => r.address === address)?.ensName ?? null, label: null }
 }
 
 /**
@@ -51,8 +55,48 @@ export async function ownerAddress(target: string | undefined, chain: ChainName,
 /** Sets the account from an address, ENS name or contact. */
 export async function setAccount(target: string): Promise<Target> {
   const resolved = await resolveAddress(target)
-  saveAccount(resolved.address)
+  transact(() => {
+    remember(resolved)
+    saveAccount(resolved.address)
+  })
   return resolved
+}
+
+// ── The addresses acted as lately, as the web app's connect dialog lists them ─
+
+const address = z.string().refine((a) => isAddress(a), 'Not an address').transform((a) => getAddress(a))
+const RecentSchema = z.array(z.object({ address, ensName: z.string().nullable(), usedAt: z.string() }))
+export type RecentAccount = z.infer<typeof RecentSchema>[number]
+
+/** How many are kept. */
+const MOST_RECENT = 20
+
+/** The addresses ethmetal acted as, the latest first, each with the ENS name it was last set from. */
+export function recentAccounts(): RecentAccount[] {
+  return readDoc('recent-accounts', RecentSchema, [])
+}
+
+function remember({ address: used, ensName }: Target): void {
+  const usedAt = new Date().toISOString()
+  const known = recentAccounts()
+  // An account set before this list was kept belongs on it too.
+  const { account } = loadSettings()
+  if (account && !known.some((r) => r.address === getAddress(account))) known.unshift({ address: getAddress(account), ensName: null, usedAt })
+  const before = known.find((r) => r.address === used)
+  const entry = { address: used, ensName: ensName ?? before?.ensName ?? null, usedAt }
+  writeDoc('recent-accounts', [entry, ...known.filter((r) => r.address !== used)].slice(0, MOST_RECENT))
+}
+
+/** Takes an address off the list, by address or the ENS name it was set from. The account itself stays set. */
+export function forgetRecent(target: string): RecentAccount {
+  const wanted = target.trim().toLowerCase()
+  return transact(() => {
+    const known = recentAccounts()
+    const found = known.find((r) => r.address.toLowerCase() === wanted || r.ensName?.toLowerCase() === wanted)
+    if (!found) throw new AppError('NOT_FOUND', `${target.trim()} isn't among the recent accounts`)
+    writeDoc('recent-accounts', known.filter((r) => r !== found))
+    return found
+  })
 }
 
 /** Forgets the account. */

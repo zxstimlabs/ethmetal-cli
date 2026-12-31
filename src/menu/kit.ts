@@ -27,6 +27,8 @@ export class Shown extends Error {
 
 /** The columns clack puts before every line: the guide bar and two spaces. */
 const GUTTER = 3
+/** The columns a note's box takes around its title. */
+const BOX = 8
 /** Room for the spinner's timer, such as " [1m 5s]", after its last line. */
 const TIMER = 8
 
@@ -50,7 +52,8 @@ const log = {
 /** What the menus print, through clack: its log wrapped to the terminal, notes, and the first and last lines. */
 export const p = {
   log,
-  note: (message: string, title?: string) => clack.note(message, title),
+  /** A box. clack makes it as wide as its title, so one that's too long for the terminal goes inside, where it wraps. */
+  note: (message: string, title = '') => (title.length > (process.stdout.columns || 80) - BOX ? clack.note(`${title}\n\n${message}`) : clack.note(message, title)),
   intro: (title: string) => clack.intro(title),
   outro: (message: string) => clack.outro(message),
 }
@@ -81,22 +84,48 @@ export async function choose<T>(message: string, options: Choice<T>[], initialVa
   return picked.value
 }
 
+/** How well an option matches what was typed, lowercase: its label itself, then its start, then any part, then the hint. Undefined when it doesn't. */
+function matchRank({ label, hint }: { label: string; hint?: string }, typed: string): number | undefined {
+  const name = label.toLowerCase()
+  if (name === typed) return 0
+  if (name.startsWith(typed)) return 1
+  if (name.includes(typed)) return 2
+  return hint?.toLowerCase().includes(typed) ? 3 : undefined
+}
+
 /**
  * Like choose, for a list too long to scroll, such as the tokens held: typing
- * narrows it to the options whose label or hint has what was typed. `other`
- * comes first and stays whatever is typed: the way to something not listed.
+ * narrows it to the options whose label or hint has what was typed, the best
+ * match first, so Enter takes it. `other` is the way to something not listed:
+ * first until something is typed, then last.
  */
 export async function search<T>(message: string, options: Choice<T>[], other: Choice<T>): Promise<T> {
   const all = [other, ...options]
+  const [last, ...rest] = indexed(all)
+  /** Each text typed so far, by when: clack keeps its place by an option's value, so new values send it back to the top. */
+  const typings: string[] = ['']
+  const listed = (text: string) => {
+    const typed = text.trim().toLowerCase()
+    if (!typings.includes(typed)) typings.push(typed)
+    const from = typings.indexOf(typed) * all.length
+    const found = rest.flatMap((o) => {
+      const rank = matchRank(o, typed)
+      return rank === undefined ? [] : [{ o, rank }]
+    })
+    const matches = typed ? found.toSorted((a, b) => a.rank - b.rank).map((f) => f.o) : rest
+    return (typed ? [...matches, ...(last ? [last] : [])] : [...(last ? [last] : []), ...matches]).map((o) => ({ ...o, value: from + o.value }))
+  }
   const index = answer(
     await clack.autocomplete<number>({
       message,
-      options: indexed(all),
+      options() {
+        return listed(this.userInput)
+      },
       maxItems: 12,
-      filter: (typed, option) => option.value === 0 || `${option.label ?? ''} ${option.hint ?? ''}`.toLowerCase().includes(typed.trim().toLowerCase()),
+      filter: () => true,
     }),
   )
-  const picked = all[index]
+  const picked = all[index % all.length]
   if (!picked) throw new Back()
   return picked.value
 }

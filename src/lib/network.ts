@@ -7,8 +7,12 @@ import { hostOf, report } from './progress'
 import { serverTransport } from './rpc-transport'
 import { type Needs, serversFor } from './servers'
 
-/** JSON-RPC error codes for a node that's busy or failing, not refusing the request: asking again may work. */
-const TRANSIENT_CODES = new Set([-32603, -32005, -32002])
+/**
+ * JSON-RPC error codes for a node that's failing, not refusing the request:
+ * asking again may work. One that's busy (-32005) is told apart before this,
+ * in rpc-transport.ts: what's left with that code is about the request.
+ */
+const TRANSIENT_CODES = new Set([-32603, -32002])
 
 /**
  * Turns viem's transport and RPC errors into coded ones: an RPC_ERROR, in the

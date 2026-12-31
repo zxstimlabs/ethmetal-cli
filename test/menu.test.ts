@@ -4,10 +4,10 @@ import type { Approval } from '../src/lib/approvals'
 import type { Balance, NftHolding } from '../src/lib/balances'
 import type { BatchPlan } from '../src/lib/batch'
 import type { Plan } from '../src/lib/plan'
+import { amountProblem } from '../src/lib/spend'
 import type { SwapQuote } from '../src/lib/swap'
 import type { TokenListToken } from '../src/lib/tokens'
-import { approvalLabel, balanceLines, batchLines, contactLines, parseErrorLines, planLines, quoteLines, shortData, wrapWords } from '../src/lib/text'
-import { checkAmount } from '../src/menu/funds'
+import { approvalLabel, balanceLines, batchLines, contactLines, parseErrorLines, planLines, quoteLines, shortData, usdText, wrapWords } from '../src/lib/text'
 import { ALICE, USDC, VITALIK } from './helpers'
 
 const ROUTER = getAddress('0x000000000000FB114709235f1ccBFfb925F600e4')
@@ -81,7 +81,7 @@ describe('menu display', () => {
 
   test('marks the best route first, and says how each source did', () => {
     const token: TokenListToken = { chainId: 1, address: USDC, name: 'USD Coin', symbol: 'USDC', decimals: 6 }
-    const route = { aggregator: 'zFi', amountOut: '3000', amountOutRaw: '3000000000', via: 'V3', priceImpactBps: null, approvalTarget: ROUTER, tx: { to: ROUTER, data: '0x', value: '0' } } as const
+    const route = { aggregator: 'zFi', amountOut: '3000', amountOutRaw: '3000000000', via: 'V3', priceImpactBps: null, feeBps: 0, approvalTarget: ROUTER, allowance: null, allowanceRaw: null, needsApproval: false, tx: { to: ROUTER, data: '0x', value: '0' } } as const
     const quote: SwapQuote = {
       chain: 'ethereum',
       chainId: 1,
@@ -90,9 +90,11 @@ describe('menu display', () => {
       tokenOut: token,
       amountIn: '1',
       amountInRaw: '1000000000000000000',
+      balance: '2.5',
+      balanceRaw: '2500000000000000000',
       slippage: '0.5',
       slippageBps: 50,
-      routes: [route, { ...route, aggregator: 'kyberswap', amountOut: '2990', via: null, priceImpactBps: 12 }],
+      routes: [route, { ...route, aggregator: 'kyberswap', amountOut: '2990', amountOutRaw: '2990000000', via: null, priceImpactBps: 12, feeBps: 10 }],
       best: route,
       sources: [
         { source: 'aggregators', status: 'ok', message: null },
@@ -101,9 +103,10 @@ describe('menu display', () => {
     }
     expect(quoteLines(quote)).toEqual([
       '1 ETH to USDC, slippage 0.5%',
+      '2.5 ETH held.',
       '',
       '★ zFi: 3000 USDC via V3',
-      '  kyberswap: 2990 USDC · price impact 0.12%',
+      '  kyberswap: 2990 USDC · price impact 0.12% · after a 0.10% fee · 0.33% less',
       '',
       'Sources',
       '  aggregators: ok',
@@ -122,7 +125,7 @@ describe('menu display', () => {
     const nft: NftHolding = { address: USDC, name: 'Apes', symbol: 'APE', count: '0', tokenIds: [], enumerable: true, verified: true, custom: false }
     expect(balanceLines({ native, tokens: [], nfts: [nft, { ...nft, name: 'Punks', count: '2', tokenIds: ['1', '2'] }], problems: [] })).toEqual([
       VITALIK,
-      '2 ETH  $6000.00',
+      '2 ETH  $6,000.00',
       '',
       'Tokens',
       '  none on the list',
@@ -133,7 +136,7 @@ describe('menu display', () => {
     // A part that couldn't be read says so: it's never an empty list.
     expect(balanceLines({ native, tokens: null, nfts: null, problems: ["Tokens on Ethereum couldn't be read. It timed out."] })).toEqual([
       VITALIK,
-      '2 ETH  $6000.00',
+      '2 ETH  $6,000.00',
       "! Tokens on Ethereum couldn't be read. It timed out.",
       '',
       'Tokens',
@@ -142,6 +145,10 @@ describe('menu display', () => {
       'NFTs',
       '  unknown',
     ])
+  })
+
+  test('writes values in dollars, and never a small one as nothing', () => {
+    expect([usdText('1234.5', '1'), usdText('0.00', '1'), usdText('0.00', '0'), usdText(null, '1')]).toEqual(['$1,234.50', '<$0.01', '$0.00', ''])
   })
 
   test('lists contacts with their notes and tags', () => {
@@ -180,9 +187,8 @@ describe('menu display', () => {
     expect(wrapWords('short\nlines stay', 20)).toBe('short\nlines stay')
   })
 
-  test('takes only positive amounts', () => {
-    expect(checkAmount('0.5')).toBeUndefined()
-    expect(checkAmount('.5')).toBeUndefined()
-    for (const bad of ['0', '-1', 'abc', '']) expect(checkAmount(bad)).toBeDefined()
+  test('takes only positive amounts, shares and max', () => {
+    for (const good of ['0.5', '.5', '50%', '12.5 %', '100%', 'max', 'All']) expect(amountProblem(good)).toBeUndefined()
+    for (const bad of ['0', '-1', 'abc', '', '0%', '101%', '-5%', '%']) expect(amountProblem(bad)).toBeDefined()
   })
 })

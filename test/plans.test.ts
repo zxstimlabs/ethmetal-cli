@@ -1,18 +1,21 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { decodeFunctionData, erc20Abi, erc721Abi, getAddress, hexToString, maxUint256, parseEther, parseTransaction } from 'viem'
+import { decodeFunctionData, erc20Abi, erc721Abi, getAddress, type Hex, hexToString, maxUint256, parseEther, parseTransaction } from 'viem'
 import { BatchDistributorAbi } from '../src/lib/abis/batch-distributor-abi'
 import { setAccount } from '../src/lib/account'
-import { buildRevoke, buildRevokeAll, getApprovals, KNOWN_SPENDERS, PERMIT2, unreadApprovals } from '../src/lib/approvals'
-import { getBalance, getNftHoldings, getTokenBalances } from '../src/lib/balances'
+import { buildRevoke, buildRevokeAll, getApprovals, knownSpenders, PERMIT2, unreadApprovals } from '../src/lib/approvals'
+import { getAssetBalances, getBalance, getNftHoldings, getTokenBalances } from '../src/lib/balances'
 import { BATCH_DISTRIBUTOR, buildBatchSend } from '../src/lib/batch'
 import { addContact } from '../src/lib/contacts'
 import { getHoldings } from '../src/lib/holdings'
+import { setRpc, setTokenPricesOn } from '../src/lib/settings'
 import { buildNftSend, buildSend } from '../src/lib/send'
-import { buildSwap, getSwapQuote, ZROUTER } from '../src/lib/swap'
+import { buildSwap, findRoute, getSwapQuote, ZROUTER } from '../src/lib/swap'
 import { findToken } from '../src/lib/tokens'
+import { impactBps, swapRouterAbi, UNISWAP, uniswapCall, v3Path } from '../src/lib/uniswap'
 import { ALICE, appError, BOB, errorCode, expectValue, SLOW_TEST_MS, USDC, useTempHome, VITALIK, WETH } from './helpers'
 import { stringContaining } from './matchers'
-import { mockChain } from './mock-chain'
+import { mockChain, type MockLogs } from './mock-chain'
+import { llama, stopAll } from './portfolio-chains'
 
 useTempHome()
 setDefaultTimeout(SLOW_TEST_MS)
@@ -24,6 +27,7 @@ let chain: ReturnType<typeof mockChain> | undefined
 afterEach(async () => {
   await chain?.stop()
   chain = undefined
+  await stopAll()
 })
 
 function start(options: Parameters<typeof mockChain>[0] = {}) {
@@ -41,9 +45,30 @@ function start(options: Parameters<typeof mockChain>[0] = {}) {
 }
 
 describe('balances', () => {
-  test('ETH, with no USD value when the API is not set', async () => {
+  test("ETH, in dollars by Uniswap's pools, or with why there's no price", async () => {
+    const at = start({ etherPrice: 2000n })
+    // The price is Ethereum's, whichever chain and server the balance is from.
+    const unpriced = await getBalance({ target: VITALIK, ...at })
+    expect(unpriced).toMatchObject({ address: VITALIK, symbol: 'ETH', balance: '10', wei: parseEther('10').toString(), priceUsd: null, valueUsd: null })
+    expect(unpriced.priceProblem).toBeTruthy()
+    await setRpc('ethereum', at.rpcUrl)
+    expect(await getBalance({ target: VITALIK, ...at })).toMatchObject({ priceUsd: '2000', valueUsd: '20000.00', priceProblem: null })
+  })
+
+  test('tokens are priced by DefiLlama without the API, only those held, and not when prices are off', async () => {
     const at = start()
-    expect(await getBalance({ target: VITALIK, ...at })).toMatchObject({ address: VITALIK, symbol: 'ETH', balance: '10', wei: parseEther('10').toString(), priceUsd: null, valueUsd: null })
+    const asked = llama({ [`ethereum:${USDC}`]: { price: 0.9998 } })
+    expect((await getTokenBalances({ owner: VITALIK, ...at })).tokens).toMatchObject([{ symbol: 'USDC', priceUsd: '0.9998', valueUsd: '999.80' }])
+    expect(asked).toHaveLength(1)
+    expect(asked[0]?.toLowerCase()).toEndWith(`ethereum:${USDC.toLowerCase()}`)
+    setTokenPricesOn(false)
+    expect(await getTokenBalances({ owner: VITALIK, ...at })).toMatchObject({ priceProblem: null, tokens: [{ priceUsd: null, valueUsd: null }] })
+    expect(asked).toHaveLength(1)
+  })
+
+  test('of the assets a form names', async () => {
+    const at = start()
+    expect((await getAssetBalances({ target: VITALIK, ...at, assets: ['ETH', 'usdc', WETH] })).map((b) => [b.symbol, b.balance])).toEqual([['ETH', '10'], ['USDC', '1000'], ['WETH', '0']])
   })
 
   test('tokens held, among the listed ones', async () => {
@@ -68,12 +93,12 @@ describe('balances', () => {
     const held = await getHoldings({ target: VITALIK, ...at })
     expect(held.tokens?.map((t) => [t.symbol, t.balance])).toEqual([['USDC', null]])
     expect(held.nfts?.map((n) => [n.symbol, n.count])).toEqual([['BAYC', null]])
-    expect(held.problems).toEqual(["USDC didn't answer, so it may be held.", "Bored Ape Yacht Club didn't answer, so it may be held."])
+    expect(held.problems).toEqual(["USDC didn't answer, so it may be held.", "Bored Ape Yacht Club didn't answer, so it may be held.", "Prices couldn't be loaded. Couldn't reach 127.0.0.1:1."])
 
     const { approvals, unread } = await getApprovals({ target: VITALIK, ...at })
     expect(approvals).toEqual([])
-    expect(unread.map((u) => [u.tokenSymbol, u.spenderName])).toEqual(KNOWN_SPENDERS.map((s) => ['USDC', s.name]))
-    expect(unreadApprovals({ unread })).toBe("3 approvals couldn't be checked, so they may be live: USDC didn't answer.")
+    expect(unread.map((u) => [u.tokenSymbol, u.spenderName])).toEqual(knownSpenders('ethereum').map((s) => ['USDC', s.name]))
+    expect(unreadApprovals({ unread })).toBe("6 approvals couldn't be checked, so they may be live: USDC didn't answer.")
     expect((await appError(buildRevokeAll({ ...at, from: VITALIK }))).hint).toContain("couldn't be checked")
   })
 
@@ -122,6 +147,20 @@ describe('a send', () => {
     expect(await errorCode(buildSend({ ...at, from: VITALIK, to: ALICE, amount: '2000', token: 'USDC' }))).toBe('INSUFFICIENT_FUNDS')
     expect(await errorCode(buildSend({ ...at, to: ALICE, amount: '1' }))).toBe('NO_ACCOUNT')
     expect(await errorCode(buildSend({ ...at, from: VITALIK, to: ALICE, amount: '1', token: 'USDC', message: 'hi' }))).toBe('INVALID_INPUT')
+  })
+
+  test("of a share or everything keeps back what the network fee needs, for ETH only", async () => {
+    const at = start()
+    expect((await buildSend({ ...at, from: VITALIK, to: BOB, amount: '25%', token: 'USDC' })).summary).toBe(`Send 250 USDC to ${BOB}`)
+    expect((await buildSend({ ...at, from: VITALIK, to: BOB, amount: 'max', token: 'USDC' })).summary).toBe(`Send 1000 USDC to ${BOB}`)
+    expect((await buildSend({ ...at, from: VITALIK, to: ALICE, amount: '50%' })).transactions[0]?.value).toBe(parseEther('5').toString())
+    const [all] = (await buildSend({ ...at, from: VITALIK, to: ALICE, amount: 'max' })).transactions
+    const kept = parseEther('10') - BigInt(all?.value ?? 0)
+    // The gas at the most it may cost, and a quarter more.
+    expect(kept).toBe((BigInt(all?.gas ?? 0) * BigInt(all?.maxFeePerGas ?? 0) * 5n) / 4n)
+    expect(await errorCode(buildSend({ ...at, from: VITALIK, to: ALICE, amount: '150%' }))).toBe('INVALID_INPUT')
+    expect(await errorCode(buildSend({ ...at, from: ALICE, to: BOB, amount: 'max' }))).toBe('INSUFFICIENT_FUNDS')
+    expect(await errorCode(buildSend({ ...at, from: ALICE, to: BOB, amount: 'max', token: 'USDC' }))).toBe('INSUFFICIENT_FUNDS')
   })
 
   test('of an NFT checks who owns it', async () => {
@@ -190,6 +229,16 @@ describe('a batch send', () => {
     expect(await errorCode(buildBatchSend({ ...at, from: VITALIK, text: `${ALICE},9`, asset: { kind: 'erc721', collection: 'BAYC' } }))).toBe('NOT_OWNER')
   })
 
+  test('can give everyone the same amount, to recipients alone', async () => {
+    const at = start()
+    const plan = await buildBatchSend({ ...at, from: VITALIK, text: `address\n${ALICE}\n${BOB},\n`, asset: { kind: 'erc20', token: 'USDC' }, each: '20' })
+    expect(plan).toMatchObject({ total: '40', summary: 'Send 40 USDC to 2 recipients' })
+    const own = await appError(buildBatchSend({ ...at, from: VITALIK, text: `${ALICE}\n${BOB},5`, asset: { kind: 'native' }, each: '1' }))
+    expect([own.code, own.message + (own.hint ?? '')]).toEqual(['INVALID_INPUT', stringContaining('Has its own amount, but everyone gets 1')])
+    expect(await errorCode(buildBatchSend({ ...at, from: VITALIK, text: ALICE, asset: { kind: 'native' }, each: '0' }))).toBe('INVALID_INPUT')
+    expect(await errorCode(buildBatchSend({ ...at, from: VITALIK, text: ALICE, asset: { kind: 'erc721', collection: 'BAYC' }, each: '1' }))).toBe('INVALID_INPUT')
+  })
+
   test("refuses bad lines, and a chain without the distributor", async () => {
     const at = start()
     expect(await errorCode(buildBatchSend({ ...at, from: VITALIK, text: `${ALICE},x`, asset: { kind: 'native' } }))).toBe('INVALID_INPUT')
@@ -242,12 +291,128 @@ describe('a swap', () => {
     }
   })
 
+  const M = 1_000_000n
+  const ETHER = parseEther('1')
+
+  test("goes through Uniswap's own pools when they give more than zFi, and says what each gives", async () => {
+    const at = start({
+      quote: { amountOut: 1_500_000_000n },
+      pools: [
+        { version: 'V3', fee: 500, tokens: [WETH, USDC], reserves: [10_000n * ETHER, 20_000_000n * M] },
+        { version: 'V3', fee: 3000, tokens: [WETH, USDC], reserves: [100n * ETHER, 200_000n * M] },
+        { version: 'V2', tokens: [WETH, USDC], reserves: [1_000n * ETHER, 2_000_000n * M] },
+      ],
+    })
+    const quote = await getSwapQuote({ ...at, from: VITALIK, tokenIn: 'ETH', tokenOut: 'USDC', amount: '1' })
+    expect(quote.routes.map((r) => [r.aggregator, r.amountOut, r.via, r.priceImpactBps])).toEqual([
+      ['Uniswap V3', '1999.800019', '0.05% pool', 1],
+      ['Uniswap V2', '1998.001998', 'one pool', 10],
+      ['zFi', '1500', 'V3', null],
+    ])
+    // Nobody is approved for ether, and what's held is known.
+    expect(quote).toMatchObject({ balance: '10', best: { approvalTarget: UNISWAP.ethereum.router, allowance: null, needsApproval: false, feeBps: 0 } })
+    expect(findRoute(quote, 'uniswap').aggregator).toBe('Uniswap V3')
+    expect(findRoute(quote, 'uniswap-v2').aggregator).toBe('Uniswap V2')
+    expect(() => findRoute(quote, 'kyberswap')).toThrow('No kyberswap route')
+
+    const plan = await buildSwap({ ...at, from: VITALIK, tokenIn: 'ETH', tokenOut: 'USDC', amount: '1' })
+    expect(plan.transactions).toHaveLength(1)
+    // Estimated, so it runs: SwapRouter02's call pays at least the quote less the slippage.
+    expect(plan.transactions[0]).toMatchObject({ to: UNISWAP.ethereum.router, value: ETHER.toString(), gas: '60000' })
+    const [deadline, calls] = decodeRouter(plan.transactions[0]?.data)
+    expect(Number(deadline)).toBeGreaterThan(Date.now() / 1000)
+    expect(calls).toEqual([
+      { functionName: 'exactInputSingle', args: [{ tokenIn: WETH, tokenOut: USDC, fee: 500, recipient: VITALIK, amountIn: ETHER, amountOutMinimum: (1_999_800_019n * 9950n) / 10_000n, sqrtPriceLimitX96: 0n }] },
+    ])
+  })
+
+  test('to ETH unwraps it for the account, after approving Uniswap for what is sold', async () => {
+    const pools = [{ version: 'V2' as const, tokens: [WETH, USDC] as [string, string], reserves: [1_000n * ETHER, 2_000_000n * M] as [bigint, bigint] }]
+    const at = start({ pools })
+    const plan = await buildSwap({ ...at, from: VITALIK, tokenIn: 'USDC', tokenOut: 'ETH', amount: '50%' })
+    expect(plan.quote).toMatchObject({ amountIn: '500', balance: '1000', best: { allowance: '0', needsApproval: true } })
+    expect(plan.transactions.map((t) => [t.to, t.gas])).toEqual([[USDC, '60000'], [UNISWAP.ethereum.router, null]])
+    const [, calls] = decodeRouter(plan.transactions[1]?.data)
+    const router = '0x0000000000000000000000000000000000000002'
+    expect(calls).toMatchObject([
+      { functionName: 'swapExactTokensForTokens', args: [500n * M, expect.any(BigInt), [USDC, WETH], router] },
+      { functionName: 'unwrapWETH9', args: [expect.any(BigInt), VITALIK] },
+    ])
+
+    await chain?.stop()
+    // Approved for it already: one step, which the chain runs.
+    const allowed = start({ pools, tokens: { [USDC]: { name: 'USD Coin', symbol: 'USDC', decimals: 6, balances: { [VITALIK]: 1_000n * M }, allowances: { [`${VITALIK}:${UNISWAP.ethereum.router}`]: maxUint256 } } } })
+    const again = await buildSwap({ ...allowed, from: VITALIK, tokenIn: 'USDC', tokenOut: 'ETH', amount: 'max' })
+    expect(again.transactions.map((t) => t.gas)).toEqual(['60000'])
+    expect(again.quote.best.needsApproval).toBe(false)
+  })
+
+  test('goes through a second pool when that gives more, or is the only way', async () => {
+    const DAI = '0x6B175474E89094C44Da98b954EedeAC495271d0F'
+    const at = start({
+      pools: [
+        { version: 'V3', fee: 10_000, tokens: [WETH, DAI], reserves: [1n * ETHER, 1_000n * ETHER] },
+        { version: 'V3', fee: 500, tokens: [WETH, USDC], reserves: [10_000n * ETHER, 20_000_000n * M] },
+        { version: 'V3', fee: 100, tokens: [USDC, DAI], reserves: [20_000_000n * M, 20_000_000n * ETHER] },
+      ],
+    })
+    const plan = await buildSwap({ ...at, from: VITALIK, tokenIn: 'ETH', tokenOut: 'DAI', amount: '1' })
+    expect(plan.route).toMatchObject({ aggregator: 'Uniswap V3', via: 'USDC, 0.05% and 0.01% pools' })
+    const [, calls] = decodeRouter(plan.transactions[0]?.data)
+    expect(calls).toMatchObject([{ functionName: 'exactInput', args: [{ path: v3Path([WETH, USDC, DAI], [500, 100]).toLowerCase(), recipient: VITALIK }] }])
+    expect(plan.transactions[0]?.gas).toBe('60000')
+  })
+
+  test('of all the ETH held leaves the network fee, and needs what it sells', async () => {
+    const at = start({ quote: { amountOut: 3_000_000_000n } })
+    const max = await getSwapQuote({ ...at, from: VITALIK, tokenIn: 'ETH', tokenOut: 'USDC', amount: 'max' })
+    expect(BigInt(max.amountInRaw)).toBeLessThan(parseEther('10'))
+    expect(BigInt(max.amountInRaw)).toBeGreaterThan(parseEther('9.98'))
+    // A quote is still worth having without the funds. A swap isn't.
+    expect(await getSwapQuote({ ...at, from: VITALIK, tokenIn: 'ETH', tokenOut: 'USDC', amount: '11' })).toMatchObject({ balance: '10' })
+    expect(await errorCode(buildSwap({ ...at, from: VITALIK, tokenIn: 'ETH', tokenOut: 'USDC', amount: '11' }))).toBe('INSUFFICIENT_FUNDS')
+  })
+
+  test("price impact is a trade's price against a smaller one's", () => {
+    expect(impactBps({ in: 1_000n * M, out: 990n * M }, { in: M, out: M })).toBe(100)
+    expect(impactBps({ in: M, out: M }, { in: M, out: M })).toBe(0)
+    expect(impactBps({ in: M, out: M }, { in: 1n, out: 1n })).toBeNull()
+  })
+
+  test('refuses to build a route without tokens', () => {
+    expect(() => uniswapCall('ethereum', { version: 'V2', tokens: [], fees: [], amountOut: 1n, priceImpactBps: null }, { tokenIn: WETH, tokenOut: USDC, amountIn: 1n, minOut: 1n, recipient: VITALIK, deadline: 1n })).toThrow('at least two tokens')
+  })
+
   test('says when no source has a route', async () => {
     const at = start({ quote: { amountOut: 0n } })
     expect(await errorCode(getSwapQuote({ ...at, from: VITALIK, tokenIn: 'ETH', tokenOut: 'USDC', amount: '1' }))).toBe('NO_ROUTE')
     expect(await errorCode(getSwapQuote({ ...at, from: VITALIK, tokenIn: 'USDC', tokenOut: 'USDC', amount: '1' }))).toBe('INVALID_INPUT')
   })
 })
+
+/** SwapRouter02's calls inside its multicall, and the deadline. */
+function decodeRouter(data: Hex | undefined) {
+  const { functionName, args } = decodeFunctionData({ abi: swapRouterAbi, data: data ?? '0x' })
+  if (functionName !== 'multicall') throw new Error(`Not a multicall: ${functionName}`)
+  return [args[0], args[1].map((inner) => decodeFunctionData({ abi: swapRouterAbi, data: inner }))] as const
+}
+
+const UNKNOWN_SPENDER = '0x9999999999999999999999999999999999999999'
+const UNLISTED = '0x8888888888888888888888888888888888888888'
+
+/** Approvals to a spender nobody knows, one of them for a token on no list. */
+const elsewhere = (logs: MockLogs) =>
+  start({
+    logs,
+    tokens: {
+      [USDC]: { name: 'USD Coin', symbol: 'USDC', decimals: 6, balances: {}, allowances: { [`${VITALIK}:${ZROUTER}`]: maxUint256, [`${VITALIK}:${UNKNOWN_SPENDER}`]: 7_000_000n, [`${ALICE}:${UNKNOWN_SPENDER}`]: 1n } },
+      [UNLISTED]: { name: 'Odd\u202E Coin', symbol: 'ODD', decimals: 2, balances: {}, allowances: { [`${VITALIK}:${UNKNOWN_SPENDER}`]: 1_234n, [`${VITALIK}:${PERMIT2}`]: 0n } },
+    },
+    nfts: { [BAYC]: { name: 'BoredApeYachtClub', symbol: 'BAYC', owners: {}, approvedForAll: [`${VITALIK}:${UNKNOWN_SPENDER}`] } },
+  })
+
+const listed = (r: Awaited<ReturnType<typeof getApprovals>>) => r.approvals.map((a) => [a.tokenSymbol, a.spenderName, a.allowance, a.spender])
+const byName = (a: (string | null)[], b: (string | null)[]) => a.join().localeCompare(b.join())
 
 function approved() {
   return start({
@@ -262,12 +427,43 @@ describe('approvals', () => {
   test("are found among the known spenders, unlimited first", async () => {
     const at = approved()
     const result = await getApprovals({ target: VITALIK, ...at })
-    expectValue(result.checked.spenders).toEqual(KNOWN_SPENDERS.map((s) => s.address))
+    expectValue(result.checked.spenders).toEqual(knownSpenders('ethereum').map((s) => s.address))
+    expect(result.checked.searched).toBe(false)
     expect(result.approvals.map((a) => [a.tokenSymbol, a.spenderName, a.allowance, a.unlimited])).toEqual([
       ['BAYC', 'Permit2 (Uniswap)', null, true],
       ['USDC', 'zRouter (zFi swaps)', 'unlimited', true],
       ['USDC', 'BatchDistributor (batch sends)', '5', false],
     ])
+  })
+
+  test("are all found by searching the chain's events, where the server allows it", async () => {
+    const all = [
+      ['BAYC', null, null, UNKNOWN_SPENDER],
+      ['USDC', 'zRouter (zFi swaps)', 'unlimited', ZROUTER],
+      ['ODD', null, '12.34', UNKNOWN_SPENDER],
+      ['USDC', null, '7', UNKNOWN_SPENDER],
+    ]
+    const at = elsewhere({ most: 100 })
+    // Without the search, only the known spender's shows.
+    expect(listed(await getApprovals({ target: VITALIK, ...at }))).toEqual(all.slice(1, 2))
+    const found = await getApprovals({ target: VITALIK, ...at, search: true })
+    expect(found.checked.searched).toBe(true)
+    expect(listed(found).toSorted(byName)).toEqual(all.toSorted(byName))
+    expect(found.approvals.find((a) => a.tokenSymbol === 'ODD')?.tokenName).toBe('Odd Coin')
+    expect((await buildRevokeAll({ ...at, from: VITALIK, search: true })).transactions).toHaveLength(4)
+
+    // A server that stops at one result is asked for fewer blocks at a time.
+    await chain?.stop()
+    const small = elsewhere({ most: 1 })
+    expect(listed(await getApprovals({ target: VITALIK, ...small, search: true })).toSorted(byName)).toEqual(all.toSorted(byName))
+    expect(chain?.calls.filter((c) => c === 'eth_getLogs').length).toBeGreaterThan(3)
+  })
+
+  test("aren't searched for by a server that won't, which says so rather than finding none", async () => {
+    const refused = await appError(getApprovals({ target: VITALIK, ...elsewhere('refused'), search: true }))
+    expect(refused.code).toBe('RPC_ERROR')
+    expect(refused.message).toContain("doesn't search a whole chain")
+    expect(refused.hint).toContain('ethmetal rpc set ethereum')
   })
 
   test('are revoked one by one, after checking each is live', async () => {

@@ -87,7 +87,7 @@ export function NetworkPanel() {
     ui: ['ethmetal alone opens', ui === 'app' ? 'the full-screen app' : 'the menus'],
     prices: ['Token prices', tokenPrices ? 'on, from DefiLlama' : 'off'],
     public: ['Public servers', publicServers ? "on, when rpc.zxstim.com doesn't answer" : 'off'],
-    api: ['ETHmetal API', api ? hostOf(api) : 'not set: swaps quote through zFi only, and no USD values'],
+    api: ['ETHmetal API', api ? hostOf(api) : 'not set: swaps quote through Uniswap and zFi'],
   }
   return (
     <Box flexDirection="column" gap={1}>

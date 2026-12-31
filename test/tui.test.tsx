@@ -171,6 +171,9 @@ test('every page fits an 80 by 24 terminal, with an account and long lists', asy
   const chain = mockChain({ balances: { [VITALIK]: parseEther('10') }, tokens })
   await setRpc('ethereum', chain.url)
   await setAccount(VITALIK)
+  // Ten recent accounts too, the one in use the latest.
+  for (let i = 1; i <= 9; i++) await setAccount(`0x${String(i).repeat(40)}`)
+  await setAccount(VITALIK)
   for (let i = 0; i < 9; i++) await addContact({ name: `Contact ${i}`, address: `0x${String(i + 1).repeat(40)}`, tags: ['friends'], note: 'A note' })
   const app = await drive(80, () => chain.stop(), 24)
   const tall: string[] = []
@@ -271,9 +274,71 @@ describe('the app', () => {
       await app.press('1', ENTER, 'ETH', ENTER, 'USDC', ENTER, ENTER, ENTER, ENTER)
       await app.waitFor('3000 USDC · zFi via V3')
       expect(app.frame()).toContain('aggregators: The ETHmetal API is not set')
+      expect(app.frame()).toContain('10 ETH held.')
+      // Inside the route: who to approve, and where the transaction goes.
+      await app.press('i')
+      await app.waitFor('raw output')
+      expect(app.frame()).toMatch(new RegExp(` to +${ZROUTER}`))
+      await app.press(ESC)
+      await app.waitFor('3000 USDC · zFi via V3')
       await app.press(ENTER)
       await app.waitFor('Swap 1 ETH for about 3000 USDC')
       expect(app.frame()).toContain('Quoted: about 3000 USDC via V3')
+    } finally {
+      await app.done()
+    }
+  })
+
+  test('says what is held of both sides of a swap, and turns the pair around', async () => {
+    await setAccount(VITALIK)
+    const app = await renderApp()
+    try {
+      await app.press('4')
+      await app.waitFor('Amount to sell')
+      await app.press('1', ENTER, 'ETH', ENTER, 'USDC')
+      await app.waitFor('10 ETH and 2.5 USDC held')
+      await app.press(ENTER, ENTER, ENTER, ENTER)
+      await app.waitFor('3000 USDC · zFi via V3')
+      await app.press('f')
+      // The other way round, with the amount to be asked for again.
+      await app.waitFor('2.5 USDC and 10 ETH held')
+      await app.press('50%', ENTER, ENTER, ENTER, ENTER, ENTER, ENTER)
+      await app.waitFor('1.25 USDC → ETH')
+      expect(app.frame()).toContain('any amount of USDC now: no approval needed')
+    } finally {
+      await app.done()
+    }
+  })
+
+  test('goes back to an account used before, and takes one off the list', async () => {
+    await setAccount(ALICE)
+    await setAccount(VITALIK)
+    const app = await renderApp()
+    try {
+      await app.press('2')
+      await app.waitFor('Recent')
+      expect(app.frame()).toContain(ALICE)
+      await app.press(ENTER)
+      await app.waitFor(`acting as ${ALICE}`)
+      await app.press('d')
+      await app.waitFor('off the list')
+      expect(app.frame()).not.toContain('Recent')
+    } finally {
+      await app.done()
+    }
+  })
+
+  test("says why a server can't search for every approval, and goes back", async () => {
+    await setAccount(VITALIK)
+    const app = await renderApp()
+    try {
+      await app.press('5')
+      await app.waitFor('zRouter (zFi swaps)')
+      await app.press('s')
+      await app.waitFor('s goes back to checking the known spenders')
+      expect(app.frame()).toContain("doesn't search a whole chain")
+      await app.press('s')
+      await app.waitFor('zRouter (zFi swaps)')
     } finally {
       await app.done()
     }

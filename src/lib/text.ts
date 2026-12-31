@@ -1,12 +1,14 @@
-import { formatEther, formatGwei, type Hex } from 'viem'
-import { type Approval, type ApprovalsResult, unreadApprovals } from './approvals'
+import { formatEther, formatGwei, type Hex, parseUnits } from 'viem'
+import { type Approval, type ApprovalsResult, UNLIMITED_THRESHOLD, unreadApprovals } from './approvals'
 import type { Balance, NftHolding, TokenBalance } from './balances'
 import type { BatchPlan, ParseError, ParseResult } from './batch'
 import { chainNameOf, chainTitles } from './chains'
 import { columns, count } from './explain'
 import { type Holdings, nftProblems, pricesMissing, tokenProblems } from './holdings'
 import type { Plan } from './plan'
-import type { SwapQuote } from './swap'
+import { dollars, USD_DECIMALS } from './money'
+import type { SwapQuote, SwapRoute } from './swap'
+import { NATIVE_ADDRESS } from './tokens'
 import type { Contact } from '../types/contact'
 
 // What the menus and the commands show people, as lines of text: pure, so it
@@ -58,7 +60,7 @@ const warnings = (problems: readonly string[]) => (problems.length ? `\n\n${prob
 
 /** The native balance in a sentence. */
 export function balanceText(b: Balance): string {
-  return `${who(b.address, b.ensName)} has ${b.balance} ${b.symbol} on ${chainTitles[b.chain]}${b.valueUsd === null ? '' : `, worth $${b.valueUsd}`}.${warnings(pricesMissing(b.priceProblem))}`
+  return `${who(b.address, b.ensName)} has ${b.balance} ${b.symbol} on ${chainTitles[b.chain]}${after(', worth ', usdText(b.valueUsd, b.wei))}.${warnings(pricesMissing(b.priceProblem))}`
 }
 
 type Owner = { address: string; ensName: string | null; chain: Balance['chain'] }
@@ -66,7 +68,7 @@ type Owner = { address: string; ensName: string | null; chain: Balance['chain'] 
 /** The tokens an address holds, and the ones that didn't answer. */
 export function tokensText({ address, ensName, chain, tokens, priceProblem }: Owner & { tokens: readonly TokenBalance[]; priceProblem: string | null }): string {
   const held = tokens.filter((t) => t.raw !== null && t.raw !== '0').length
-  const rows = tokens.map((t) => [t.balance ?? 'unknown', t.symbol, `${t.name}${t.verified ? '' : ` (added), ${t.address}`}`, t.valueUsd === null ? '' : `$${t.valueUsd}`])
+  const rows = tokens.map((t) => [t.balance ?? 'unknown', t.symbol, `${t.name}${t.verified ? '' : ` (added), ${t.address}`}`, usdText(t.valueUsd, t.raw)])
   const problems = tokenProblems({ tokens, priceProblem })
   const what = held ? count(held, 'known token') : 'none of the known tokens'
   return `${who(address, ensName)} holds ${what} on ${chainTitles[chain]}${rows.length ? `:\n\n${columns(rows, { right: [0, 3] })}` : '.'}${warnings(problems)}`
@@ -85,16 +87,23 @@ export function nftsText({ address, ensName, chain, collections }: Owner & { col
 /** An added token or collection, in full. */
 export const addedText = (t: { chainId: number; address: string; name: string; symbol: string }) => `${t.name} (${t.symbol}) on ${chainText(t.chainId)}, ${t.address}`
 
+/** What a check for approvals looked at, and what it leaves out. */
+export function checkedText({ tokens, collections, spenders, searched }: ApprovalsResult['checked']): string {
+  return searched
+    ? "Searched the chain's events for every approval ever given, and checked which are live. Approvals of a single NFT aren't shown: they end when it moves."
+    : `Checked ${count(tokens, 'token')} and ${count(collections, 'collection')} for ${count(spenders.length, 'spender')}. An approval to anyone else isn't shown: add --spender <address> to check for it, or --search to look for them all.`
+}
+
 /** The live approvals found, those that couldn't be checked, and what was looked at. */
 export function approvalsText(result: ApprovalsResult): string {
   const { owner, chain, approvals, checked } = result
   const unlimited = approvals.filter((a) => a.unlimited).length
-  const found = approvals.length ? `${count(approvals.length, 'live approval')} on ${chainTitles[chain]}${unlimited ? `, ${unlimited < approvals.length ? unlimited : approvals.length > 1 ? 'all' : 'and it is'} unlimited (!)` : ''}` : `no live approvals among those checked on ${chainTitles[chain]}`
+  const found = approvals.length ? `${count(approvals.length, 'live approval')} on ${chainTitles[chain]}${unlimited ? `, ${unlimited < approvals.length ? unlimited : approvals.length > 1 ? 'all' : 'and it is'} unlimited (!)` : ''}` : `no live approvals ${checked.searched ? '' : 'among those checked '}on ${chainTitles[chain]}`
   const list = approvals.map((a) => `  ${a.unlimited ? '!' : ' '} ${approvalLabel(a)}\n      token ${a.token}\n      spender ${a.spender}`)
   const unread = unreadApprovals(result)
   return [
     `${owner} has ${found}${approvals.length ? `:\n\n${list.join('\n')}` : '.'}${warnings(unread ? [unread] : [])}`,
-    `Checked ${count(checked.tokens, 'token')} and ${count(checked.collections, 'collection')} for ${count(checked.spenders.length, 'spender')}. An approval to anyone else isn't shown: add --spender <address> to check for it.`,
+    checkedText(checked),
   ].join('\n\n')
 }
 
@@ -105,36 +114,102 @@ export function checkedLinesText({ valid, errors }: ParseResult): string {
   return `${good}, and ${count(errors.length, 'line')} can't:\n\n${parseErrorLines(errors, errors.length).map((line) => `  ${line}`).join('\n')}`
 }
 
+/** Basis points as a percentage: 12 is "0.12%". */
+const bpsText = (bps: number) => `${(bps / 100).toFixed(2)}%`
+
+/** What's notable about a route: its price impact, its operator's fee, and how much less it gives than the best. */
+export function routeNotes(quote: SwapQuote, route: SwapRoute): string[] {
+  const best = BigInt(quote.best.amountOutRaw)
+  const less = Number(((best - BigInt(route.amountOutRaw)) * 10_000n) / best)
+  return [
+    ...(route.priceImpactBps === null ? [] : [`price impact ${bpsText(route.priceImpactBps)}`]),
+    ...(route.feeBps ? [`after a ${bpsText(route.feeBps)} fee`] : []),
+    ...(less > 0 ? [`${bpsText(less)} less`] : []),
+  ]
+}
+
+/** What's held of the input, and whether it covers the swap. */
+export function quoteBalanceText({ balance, balanceRaw, amountInRaw, tokenIn }: SwapQuote): string {
+  if (balance === null || balanceRaw === null) return `! The ${tokenIn.symbol} balance couldn't be read.`
+  return BigInt(balanceRaw) < BigInt(amountInRaw) ? `! Only ${balance} ${tokenIn.symbol} held: not enough for this swap.` : `${balance} ${tokenIn.symbol} held.`
+}
+
+/** Whether a route's spender has to be approved first, or null for ETH, which nobody is approved for. */
+export function approvalText({ tokenIn }: SwapQuote, route: SwapRoute): string | null {
+  if (route.needsApproval === false && route.allowance === null) return null
+  if (route.allowance === null) return `How much ${tokenIn.symbol} ${route.aggregator} may spend couldn't be read.`
+  const may = `${route.aggregator} may spend ${isUnlimited(route.allowanceRaw) ? `any amount of` : route.allowance} ${tokenIn.symbol} now`
+  return route.needsApproval ? `${may}, so an approval comes first.` : `${may}: no approval needed.`
+}
+
+const isUnlimited = (raw: string | null) => raw !== null && BigInt(raw) >= UNLIMITED_THRESHOLD
+
 /** A quote's routes, best first, then how each source did. */
 export function quoteLines(quote: SwapQuote): string[] {
   const symbol = quote.tokenOut.symbol
   const routes = quote.routes.map((r, i) => {
     const via = r.via ? ` via ${r.via}` : ''
-    const impact = r.priceImpactBps === null ? '' : ` · price impact ${(r.priceImpactBps / 100).toFixed(2)}%`
-    return `${i === 0 ? '★' : ' '} ${r.aggregator}: ${r.amountOut} ${symbol}${via}${impact}`
+    return `${i === 0 ? '★' : ' '} ${r.aggregator}: ${[`${r.amountOut} ${symbol}${via}`, ...routeNotes(quote, r)].join(' · ')}`
   })
   const sources = quote.sources.map((s) => `  ${s.source}: ${s.status}${s.message ? ` (${s.message})` : ''}`)
-  return [`${quote.amountIn} ${quote.tokenIn.symbol} to ${symbol}, slippage ${quote.slippage}%`, '', ...routes, '', 'Sources', ...sources]
+  const approval = approvalText(quote, quote.best)
+  return [
+    `${quote.amountIn} ${quote.tokenIn.symbol} to ${symbol}, slippage ${quote.slippage}%`,
+    quoteBalanceText(quote),
+    '',
+    ...routes,
+    ...(approval ? ['', approval] : []),
+    '',
+    'Sources',
+    ...sources,
+  ]
+}
+
+/** Everything about one route, with its calldata whole: what the swap's own transaction is made of. */
+export function routeLines(quote: SwapQuote, route: SwapRoute, { whole = true }: { whole?: boolean } = {}): string[] {
+  const approval = approvalText(quote, route)
+  return [
+    `${route.aggregator}: ${quote.amountIn} ${quote.tokenIn.symbol} to about ${route.amountOut} ${quote.tokenOut.symbol}`,
+    ...columns(
+      [
+        ...(route.via ? [['through', route.via]] : []),
+        ...routeNotes(quote, route).map((note) => ['', note]),
+        ['raw output', route.amountOutRaw],
+        // Nobody is approved to spend ether.
+        ...(quote.tokenIn.address === NATIVE_ADDRESS ? [] : [['approve', route.approvalTarget]]),
+        ['to', route.tx.to],
+        ['value', `${formatEther(BigInt(route.tx.value))} ETH`],
+        ['data', whole ? route.tx.data : shortData(route.tx.data)],
+      ],
+    ).split('\n'),
+    ...(approval ? [approval] : []),
+  ]
 }
 
 /** One approval, for a list. */
 export function approvalLabel(a: Approval): string {
-  const what = a.kind === 'erc20' ? `${a.allowance ?? '?'} ${a.tokenSymbol}` : `all ${a.tokenSymbol} (${a.tokenName})`
+  const what = a.kind === 'erc20' ? `${a.allowance ?? `${a.allowanceRaw ?? '?'} units of`} ${a.tokenSymbol}` : `all ${a.tokenSymbol} (${a.tokenName})`
   return `${what} → ${a.spenderName ?? a.spender}`
 }
 
-const usd = (value: string | null) => (value === null ? '' : `  $${value}`)
+/** What an amount held (`raw`) is worth, as people read it: "$4,000.00", and "<$0.01" for less than a cent. Empty when it isn't known. */
+export function usdText(value: string | null, raw: string | null): string {
+  if (value === null) return ''
+  return Number(value) === 0 && raw !== '0' ? '<$0.01' : dollars(parseUnits(value, USD_DECIMALS))
+}
+
+const after = (gap: string, text: string) => text && `${gap}${text}`
 
 /** An address's balances: the native currency, tokens and NFTs. */
 export function balanceLines({ native, tokens, nfts, problems }: Holdings): string[] {
   const held = nfts?.filter((n) => n.count !== '0') ?? []
   return [
     native.address,
-    `${native.balance} ${native.symbol}${usd(native.valueUsd)}`,
+    `${native.balance} ${native.symbol}${after('  ', usdText(native.valueUsd, native.wei))}`,
     ...problems.map((problem) => `! ${problem}`),
     '',
     'Tokens',
-    ...(tokens?.length ? tokens.map((t) => `  ${t.balance ?? 'unknown'} ${t.symbol}  ${t.name}${t.verified ? '' : ' (added)'}${usd(t.valueUsd)}`) : [tokens ? '  none on the list' : '  unknown']),
+    ...(tokens?.length ? tokens.map((t) => `  ${t.balance ?? 'unknown'} ${t.symbol}  ${t.name}${t.verified ? '' : ' (added)'}${after('  ', usdText(t.valueUsd, t.raw))}`) : [tokens ? '  none on the list' : '  unknown']),
     '',
     'NFTs',
     ...(held.length ? held.map((n) => `  ${n.name}: ${nftIds(n)}`) : [nfts ? '  none found' : '  unknown']),

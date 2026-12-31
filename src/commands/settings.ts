@@ -51,7 +51,7 @@ settings.command('show', {
       ['Default chain', chainTitles[s.chain]],
       ['Public servers', s.publicServers ? "on, asked when rpc.zxstim.com doesn't answer" : 'off'],
       ['Token prices', s.tokenPrices ? 'on, from DefiLlama' : 'off'],
-      ['ETHmetal API', s.apiUrl ? hostOf(s.apiUrl) : 'none: swaps quote through zFi only'],
+      ['ETHmetal API', s.apiUrl ? hostOf(s.apiUrl) : 'none: swaps quote through Uniswap and zFi'],
       ['ethmetal opens', uiText(s.ui)],
     ]
     return said(s, { text: `Settings:\n${columns(rows)}`, next: [{ command: 'rpc list', description: 'the server each chain uses' }] })
@@ -92,7 +92,7 @@ settings.command('token-prices', {
 
 settings.command('api', {
   description:
-    "Set the ETHmetal API (the web app's VITE_UNITMETAL_API_URL): off-chain swap aggregators (KyberSwap, 1inch, 0x…) and USD prices. Without it, swaps quote through zFi only. ETHMETAL_API_URL overrides it",
+    "Set the ETHmetal API (the web app's VITE_UNITMETAL_API_URL): off-chain swap aggregators (KyberSwap, 0x…) and prices for balances. Without it, swaps quote through Uniswap and zFi. ETHMETAL_API_URL overrides it",
   args: z.object({ url: z.string().describe('The API\'s base URL, or "off" to forget it') }),
   output: settingsSchema,
   examples: [{ args: { url: 'http://localhost:8000' }, description: 'A local unitmetal-api' }],
@@ -100,7 +100,7 @@ settings.command('api', {
     setApiUrl(args.url === 'off' ? null : args.url)
     const url = apiUrl()
     if (args.url !== 'off') return said(fields(), `Swaps also ask the aggregators behind ${hostOf(url ?? args.url)} now.`)
-    return said(fields(), url ? `Forgot the saved API, but ETHMETAL_API_URL still sets ${hostOf(url)}.` : 'Forgot the ETHmetal API: swaps quote through zFi only.')
+    return said(fields(), url ? `Forgot the saved API, but ETHMETAL_API_URL still sets ${hostOf(url)}.` : 'Forgot the ETHmetal API: swaps quote through Uniswap and zFi.')
   }),
 })
 

@@ -14,7 +14,8 @@ import { AppError } from './errors'
  * in one SQLite database there, ethmetal.db:
  *
  *   documents   one JSON document per key, like the web app's localStorage
- *               keys: settings, address-book, custom-tokens, custom-nfts; and
+ *               keys: settings, address-book, custom-tokens, custom-nfts; the
+ *               addresses acted as lately, recent-accounts; and
  *               wallets, the addresses the portfolio adds up
  *
  * ethmetal holds no keys: it is view-only, like the web app's impersonator.
@@ -29,6 +30,7 @@ export function ethmetalHome(): string {
 
 export type StoreDoc =
   | 'settings'
+  | 'recent-accounts'
   | 'wallets'
   | 'address-book'
   | 'custom-tokens'

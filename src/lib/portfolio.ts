@@ -4,12 +4,11 @@ import { type Asset, ether, isEther, portfolioTokens } from './assets'
 import { type ChainBalances, readChain } from './chain-balances'
 import { type ChainName, chainNames, chainTitles } from './chains'
 import { AppError } from './errors'
-import { getLatestPrice } from './eth-price'
 import { andList, count, someOf } from './explain'
 import { perUnit, type Price, valueOf } from './money'
-import { openNetwork, rpc } from './network'
 import { report } from './progress'
 import { loadSettings } from './settings'
+import { etherPrice } from './prices'
 import { getTokenPrices } from './token-prices'
 import { findWallet, loadWallets, type Wallet } from './wallets'
 
@@ -183,11 +182,10 @@ const messageOf = (error: unknown): string => {
   throw error
 }
 
-/** Ether's price now, from Uniswap's pools on Ethereum. */
-async function etherPrice(): Promise<PriceState> {
+/** Ether's price now, or why there's none. */
+async function etherState(): Promise<PriceState> {
   try {
-    const point = await rpc(() => getLatestPrice(openNetwork('ethereum').client))
-    return { kind: 'quote', price: { digits: point.price, scale: 18 }, source: 'uniswap', asOf: Number(point.timestamp) }
+    return { kind: 'quote', source: 'uniswap', ...(await etherPrice()) }
   } catch (error) {
     return { kind: 'failed', message: messageOf(error) }
   }
@@ -243,7 +241,7 @@ export async function readPortfolio({ owners, chains = chainNames, asset }: Port
   const wantedIds = new Set(wanted.map((a) => a.id))
   report(`Reading ${count(owners.length, 'wallet')} on ${andList(chains.map((c) => chainTitles[c]))}…`)
   // Asked for along with the balances: nearly every wallet holds some.
-  const ethers = wanted.some(isEther) ? etherPrice() : Promise.resolve<PriceState>({ kind: 'none' })
+  const ethers = wanted.some(isEther) ? etherState() : Promise.resolve<PriceState>({ kind: 'none' })
   const read = await Promise.all(
     chains.map(async (chain) => {
       const results = await readChain(chain, owners.map((o) => o.address), wanted.filter((a) => a.chain === chain && a.address !== null))

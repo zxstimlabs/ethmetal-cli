@@ -45,7 +45,9 @@ function parseBody(text: string): z.infer<typeof Body> | undefined {
   }
 }
 
-const keyOf = (asset: Asset) => (asset.address === null ? undefined : `${SLUG[asset.chain]}:${asset.address.toLowerCase()}`)
+type Priceable = Pick<Asset, 'id' | 'chain' | 'address' | 'decimals'>
+
+const keyOf = (asset: Priceable) => (asset.address === null ? undefined : `${SLUG[asset.chain]}:${asset.address.toLowerCase()}`)
 
 async function fetchPrices(keys: readonly string[]): Promise<z.infer<typeof Body>> {
   const host = hostOf(server)
@@ -65,8 +67,8 @@ async function fetchPrices(keys: readonly string[]): Promise<z.infer<typeof Body
 }
 
 /** Prices by asset id, for the tokens that have a good one. */
-export async function getTokenPrices(assets: readonly Asset[], now = Date.now() / 1000): Promise<Map<string, TokenQuote>> {
-  const byKey = new Map<string, Asset>()
+export async function getTokenPrices(assets: readonly Priceable[], now = Date.now() / 1000): Promise<Map<string, TokenQuote>> {
+  const byKey = new Map<string, Priceable>()
   for (const asset of assets) {
     const key = keyOf(asset)
     if (key) byKey.set(key, asset)

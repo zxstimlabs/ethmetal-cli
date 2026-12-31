@@ -9,7 +9,7 @@ import { setRpc } from '../src/lib/settings'
 import { ZROUTER } from '../src/lib/swap'
 import { ALICE, BOB, readCli, runCli, SLOW_TEST_MS, USDC, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
-import { stopAll, stops } from './portfolio-chains'
+import { llama, stopAll, stops } from './portfolio-chains'
 
 useTempHome()
 setDefaultTimeout(SLOW_TEST_MS)
@@ -42,16 +42,18 @@ async function start({ broken = false } = {}) {
     balances: { [VITALIK]: parseEther('2') },
     tokens: { [USDC]: { name: 'USD Coin', symbol: 'USDC', decimals: 6, balances: { [VITALIK]: 50_000_000n }, allowances: { [`${VITALIK}:${ZROUTER}`]: maxUint256, [`${VITALIK}:${PERMIT2}`]: maxUint256 }, broken } },
     quote: { amountOut: 3_000_000_000n, source: 3 },
+    etherPrice: 2000n,
   })
   stops.push(() => chain.stop())
+  llama({ [`ethereum:${USDC}`]: { price: 1 } })
   await setRpc('ethereum', chain.url)
 }
 
 describe('at a terminal, a person reads sentences', () => {
   test('about balances, with what did not answer', async () => {
     await start()
-    expect(await readCli('balance', VITALIK)).toBe(`${VITALIK} has 2 ETH on Ethereum.\n\nNext:\n  ethmetal portfolio ${VITALIK}  # all it holds, on every chain, in dollars\n`)
-    expect(await readCli('tokens', VITALIK)).toStartWith(`${VITALIK} holds 1 known token on Ethereum:\n\n  50  USDC  USDCoin\n\nNext:`)
+    expect(await readCli('balance', VITALIK)).toBe(`${VITALIK} has 2 ETH on Ethereum, worth $4,000.00.\n\nNext:\n  ethmetal portfolio ${VITALIK}  # all it holds, on every chain, in dollars\n`)
+    expect(await readCli('tokens', VITALIK)).toStartWith(`${VITALIK} holds 1 known token on Ethereum:\n\n  50  USDC  USDCoin  $50.00\n\nNext:`)
     expect(await readCli('nfts', VITALIK)).toStartWith(`${VITALIK} owns nothing in the known collections on Ethereum.\n`)
     await stopAll()
     await start({ broken: true })
@@ -80,7 +82,15 @@ describe('at a terminal, a person reads sentences', () => {
     expect((await runCli((suggested ?? '').split(' '))).exit).toBe(0)
     expect(await readCli('approvals', ALICE)).toStartWith(`${ALICE} has no live approvals among those checked on Ethereum.`)
 
-    expect(await readCli('quote', '1', 'ETH', 'USDC', '--from', VITALIK)).toContain(`ethmetal swap 1 ETH USDC --from ${VITALIK}`)
+    const quote = await readCli('quote', '1', 'ETH', 'USDC', '--from', VITALIK)
+    expect(quote).toContain('2 ETH held.')
+    expect(quote).toContain(`ethmetal swap 1 ETH USDC --from ${VITALIK}`)
+    // One route, whole: the swap suggested takes it.
+    const inside = await readCli('quote', '50%', 'USDC', 'ETH', '--route', 'zfi', '--from', VITALIK)
+    expect(inside).toMatch(new RegExp(`^zFi: 25 USDC to about [\\s\\S]*  approve     ${ZROUTER}[\\s\\S]*no approval needed`))
+    expect(inside).toContain(`ethmetal swap 50% USDC ETH --route zFi --from ${VITALIK}`)
+    const takeBack = /ethmetal (revoke 0x\S+ 0x\S+ --from 0x\S+)  # take back what zFi may spend/.exec(inside)?.[1]
+    expect((await runCli((takeBack ?? '').split(' '))).exit).toBe(0)
   })
 
   test('about contacts, added tokens and batch lines', async () => {
@@ -91,6 +101,17 @@ describe('at a terminal, a person reads sentences', () => {
     expect(await readCli('contacts', 'remove', 'Bob B')).toBe(`Removed Bob B, ${BOB}.\n`)
     expect(await readCli('token', 'list')).toStartWith("You haven't added any tokens.")
     expect(await readCli('batch-check', '-r', `${ALICE},1`, '-r', 'bob.eth,x')).toBe('1 line can be read, and 1 line can\'t:\n\n  line 2: Invalid amount  (bob.eth,x)\n')
+  })
+
+  test('about recent accounts, and how to go back to one', async () => {
+    expect(await readCli('account', 'recent')).toStartWith('No recent accounts yet.')
+    await readCli('account', 'set', ALICE)
+    await readCli('account', 'set', BOB)
+    const text = await readCli('account', 'recent')
+    expect(text).toMatch(new RegExp(`^2 recent accounts, the latest first:\\n\\n  ${BOB}  .*:\\d\\d\\n  ${ALICE}  .*:\\d\\d\\n`))
+    expect(text).toContain(`ethmetal account set ${ALICE}`)
+    expect(await readCli('account', 'forget', ALICE)).toBe(`Took ${ALICE} off the recent accounts.\n`)
+    expect((await runCli(['account', 'recent'])).data).toMatchObject({ accounts: [{ address: BOB, ensName: null }] })
   })
 
   test('and --json, or no terminal, still gives the fields', async () => {

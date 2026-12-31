@@ -1,7 +1,9 @@
 import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
+import { forgetRecent, recentAccounts } from '../../lib/account'
 import { getHoldings, type Holdings } from '../../lib/holdings'
 import { withProgress } from '../../lib/progress'
+import { usdText } from '../../lib/text'
 import { addCustomToken, removeCustomToken } from '../../lib/tokens'
 import { Form } from '../components/Form'
 import { moveCursor, ScrollList, useListHeight } from '../components/ScrollList'
@@ -11,7 +13,7 @@ import { useKeys } from '../keys'
 import { useAppState, usePanel } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
 
-/** The view-only account: set it from an address, ENS name or contact, or clear it. */
+/** The view-only account: set it from an address, ENS name or contact, or a recent one, or clear it. */
 export function AccountPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
@@ -19,11 +21,28 @@ export function AccountPanel() {
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
   const [status, setStatus] = useState<Status>()
+  const [cursor, setCursor] = useState(0)
+  // SQLite reads: cheap, and read again on every render. The one in use needs no picking.
+  const recent = recentAccounts().filter((r) => r.address !== app.account?.address)
+  const height = useListHeight(status ? 21 : 19, { max: 8 })
 
-  useEffect(() => setHint(editing ? undefined : 'e set the account · x clear it'), [editing, setHint])
+  useEffect(() => setHint(editing ? undefined : `e set the account · x clear it${recent.length ? ' · ↑↓ enter act as a recent one · d take it off' : ''}`), [editing, recent.length, setHint])
 
   useKeys(
-    async (input) => {
+    async (input, key) => {
+      const moved = moveCursor(input, key, cursor, recent.length)
+      if (moved !== undefined) return setCursor(moved)
+      const chosen = recent[Math.min(cursor, recent.length - 1)]
+      if (key.return && chosen) {
+        await app.setAccount(chosen.address)
+        setCursor(0)
+        return setStatus({ tone: 'ok', text: `Acting as ${chosen.ensName ?? chosen.address}` })
+      }
+      if (input === 'd' && chosen) {
+        forgetRecent(chosen.address)
+        setCursor((c) => Math.max(0, Math.min(c, recent.length - 2)))
+        return setStatus({ tone: 'ok', text: `Took ${chosen.ensName ?? chosen.address} off the list` })
+      }
       if (input === 'e') return setEditing(true)
       if (input === 'x' && app.account) {
         await app.setAccount(null)
@@ -71,6 +90,25 @@ export function AccountPanel() {
       <Text dimColor>
         View-only, like the web app's impersonator: no key needed. Balances default to this address, and sends, swaps and revokes are built from it, unsigned, for your wallet to sign.
       </Text>
+      {recent.length > 0 && (
+        <Box flexDirection="column">
+          <Text bold>Recent</Text>
+          <ScrollList
+            index={Math.min(cursor, recent.length - 1)}
+            active={active}
+            height={height}
+            items={recent.map((r) => ({
+              key: r.address,
+              node: (
+                <Text>
+                  {r.address}
+                  {r.ensName && <Text dimColor> · {r.ensName}</Text>}
+                </Text>
+              ),
+            }))}
+          />
+        </Box>
+      )}
       {status && <Text color={toneColor[status.tone]}>{status.text}</Text>}
     </Box>
   )
@@ -172,7 +210,7 @@ export function BalancesPanel() {
           <Text bold>
             {native.balance} {native.symbol}
           </Text>
-          {native.valueUsd !== null && <Text dimColor> · ${native.valueUsd}</Text>}
+          {native.valueUsd !== null && <Text dimColor> · {usdText(native.valueUsd, native.wei)}</Text>}
           {loaded.loading && <Text dimColor> · refreshing…</Text>}
         </Text>
       </Box>
@@ -199,7 +237,7 @@ export function BalancesPanel() {
             node: (
               <Text>
                 {t.balance === null ? <Text color="yellow">unknown</Text> : <Text bold>{t.balance}</Text>} {t.symbol}
-                {t.valueUsd !== null && <Text dimColor> · ${t.valueUsd}</Text>}
+                {t.valueUsd !== null && <Text dimColor> · {usdText(t.valueUsd, t.raw)}</Text>}
                 {t.custom && <Text color="yellow"> · added</Text>}
               </Text>
             ),

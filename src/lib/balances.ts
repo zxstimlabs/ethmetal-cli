@@ -1,13 +1,14 @@
 import { type Address, erc20Abi, erc721Abi, formatUnits, parseAbi } from 'viem'
-import { resolveAddress } from './account'
+import { ownerAddress, resolveAddress } from './account'
 import { type ChainName, chains } from './chains'
 import { connect, rpc } from './network'
 import { getPrices, usdValue } from './prices'
 import { report } from './progress'
-import { knownNfts, knownTokens, NATIVE_ADDRESS } from './tokens'
+import { balanceOf } from './spend'
+import { findAsset, knownNfts, knownTokens, NATIVE_ADDRESS } from './tokens'
 
 // The web app's Home page: the native balance, ERC-20 balances from the token
-// list and the user's tokens (with USD values when the ETHmetal API is set),
+// list and the user's tokens, with USD values,
 // and NFTs from the known collections. One multicall per kind.
 
 export type Balance = {
@@ -22,10 +23,10 @@ export type Balance = {
   balance: string
   /** Integer string in wei. Amounts are strings so no precision is lost. */
   wei: string
-  /** USD price and value, when the ETHmetal API has one. */
+  /** USD price and value, when there's a price. */
   priceUsd: string | null
   valueUsd: string | null
-  /** Why there's no price, when the ETHmetal API was asked and failed. */
+  /** Why there's no price, when a source was asked and failed. */
   priceProblem: string | null
 }
 
@@ -42,7 +43,7 @@ export async function getBalance({ target, chain, rpcUrl }: BalanceRequest): Pro
   const network = await connect(chain, rpcUrl)
   const { nativeCurrency } = chains[chain]
   report(`Reading the ${nativeCurrency.symbol} balance…`)
-  const [wei, { prices, problem }] = await Promise.all([rpc(() => network.client.getBalance({ address })), getPrices(network.chainId)])
+  const [wei, { prices, problem }] = await Promise.all([rpc(() => network.client.getBalance({ address })), getPrices(chain, [{ address: NATIVE_ADDRESS, decimals: nativeCurrency.decimals }])])
   const price = prices.get(NATIVE_ADDRESS) ?? null
   return {
     address,
@@ -67,7 +68,7 @@ export type TokenBalance = {
   balance: string | null
   /** Integer string in the token's smallest unit, or null when the read failed. */
   raw: string | null
-  /** USD price and value, when the ETHmetal API has one. */
+  /** USD price and value, when there's a price. */
   priceUsd: string | null
   valueUsd: string | null
   /** On the bundled list. */
@@ -96,15 +97,17 @@ export async function getTokenBalances({
   const tokens = knownTokens(chainId)
   if (!tokens.length) return { tokens: [], priceProblem: null }
   report(`Reading ${tokens.length} token balances…`)
-  const [results, { prices, problem }] = await Promise.all([
-    rpc(() =>
-      client.multicall({
-        contracts: tokens.map((t) => ({ address: t.address, abi: erc20Abi, functionName: 'balanceOf' as const, args: [owner] as const })),
-        allowFailure: true,
-      }),
-    ),
-    getPrices(chainId),
-  ])
+  const results = await rpc(() =>
+    client.multicall({
+      contracts: tokens.map((t) => ({ address: t.address, abi: erc20Abi, functionName: 'balanceOf' as const, args: [owner] as const })),
+      allowFailure: true,
+    }),
+  )
+  // Only what's held is priced: nobody needs to know the price of the rest.
+  const { prices, problem } = await getPrices(
+    chain,
+    tokens.filter((_t, i) => (results[i]?.result ?? 0n) > 0n),
+  )
   const balances = tokens
     .map((t, i): TokenBalance => {
       const r = results[i]
@@ -125,6 +128,21 @@ export async function getTokenBalances({
     })
     .filter((t) => all || t.custom || t.raw !== '0')
   return { tokens: balances, priceProblem: problem }
+}
+
+export type AssetBalance = { address: Address; name: string; symbol: string; decimals: number; balance: string; raw: string }
+
+/** What an address (or the account) holds of some assets, by symbol or address: for the forms that spend them. */
+export async function getAssetBalances({ target, chain, assets, rpcUrl }: { target?: string | undefined; chain: ChainName; assets: readonly string[]; rpcUrl?: string | undefined }): Promise<AssetBalance[]> {
+  const owner = await ownerAddress(target, chain, rpcUrl)
+  const found = await Promise.all(assets.map((query) => findAsset(chain, query, rpcUrl)))
+  const network = await connect(chain, rpcUrl)
+  report(`Reading ${found.length === 1 ? 'the balance' : `${found.length} balances`}…`)
+  const balances = await Promise.all(found.map((asset) => balanceOf(network, owner.address, asset)))
+  return found.map(({ chainId: _chainId, ...asset }, i) => {
+    const raw = balances[i] ?? 0n
+    return { ...asset, balance: formatUnits(raw, asset.decimals), raw: raw.toString() }
+  })
 }
 
 const enumerableAbi = parseAbi(['function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)'])

@@ -1,5 +1,5 @@
 import { type Cli, z } from 'incur'
-import { type BatchAsset, buildBatchSend, parseRecipients } from '../lib/batch'
+import { type BatchAsset, buildBatchSend, checkEach, parseRecipients } from '../lib/batch'
 import { chains } from '../lib/chains'
 import { AppError } from '../lib/errors'
 import { readTextInput } from '../lib/input'
@@ -28,7 +28,7 @@ export function registerSendCommands(cli: Cli.Cli) {
   cli.command('send', {
     description: 'Build a send of ETH (the native currency) or a token, unsigned, from the account. The recipient can be an address, an ENS name or a contact',
     args: z.object({
-      amount: z.string().describe('Decimal amount, e.g. 0.05'),
+      amount: z.string().describe('Decimal amount, e.g. 0.05, a share of what is held ("50%"), or "max"'),
       to: z.string().describe('Recipient: 0x address, ENS name or contact name'),
     }),
     options: z.object({
@@ -40,6 +40,7 @@ export function registerSendCommands(cli: Cli.Cli) {
     output: z.object(planShape),
     examples: [
       { args: { amount: '0.01', to: 'vitalik.eth' }, description: 'ETH, from the account, on your default chain' },
+      { args: { amount: 'max', to: 'alice' }, description: 'All the ETH held, less what the network fee needs' },
       { args: { amount: '25', to: 'alice' }, options: { token: 'USDC', from: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045' }, description: 'USDC to a contact, from another address' },
     ],
     hint: PLAN_HINT,
@@ -67,6 +68,7 @@ export function registerSendCommands(cli: Cli.Cli) {
     }),
   })
 
+  const eachOption = z.string().optional().describe('Give everyone this amount: the lines are then recipients alone')
   const lineHelp = 'One "recipient,amount" per line (for NFTs, "recipient,tokenId"); a recipient is a 0x address, an ENS name or a contact. Blank lines, # comments and an "address,…" header are skipped.'
 
   cli.command('batch', {
@@ -76,6 +78,7 @@ export function registerSendCommands(cli: Cli.Cli) {
       recipients: z.array(z.string()).optional().describe('A "recipient,amount" line, instead of a file'),
       token: z.string().optional().describe('Send this token (symbol or contract address) instead of ETH'),
       nft: z.string().optional().describe('Send NFTs from this collection (address, symbol or name); the lines carry token ids'),
+      each: eachOption,
       approveMax: z.boolean().optional().describe('Approve the distributor for any amount of the token, not just this batch'),
       ...planOptions,
     }),
@@ -92,6 +95,7 @@ export function registerSendCommands(cli: Cli.Cli) {
     examples: [
       { args: { file: 'payroll.csv' }, options: { token: 'USDC' }, description: 'USDC to everyone in a CSV' },
       { options: { recipients: ['alice,0.1', 'bob.eth,0.2'] }, description: 'ETH to two recipients' },
+      { args: { file: 'team.txt' }, options: { each: '50', token: 'USDC' }, description: '50 USDC each to a list of recipients' },
       { args: { file: 'drop.txt' }, options: { nft: 'BAYC' }, description: 'NFTs: lines of recipient,tokenId' },
     ],
     hint: PLAN_HINT,
@@ -102,6 +106,7 @@ export function registerSendCommands(cli: Cli.Cli) {
         from: options.from,
         text: await recipientsText(args.file, options.recipients),
         asset: batchAsset(options.token, options.nft),
+        each: options.each,
         approveMax: options.approveMax,
         rpcUrl: options.rpc,
         estimateGas: options.estimate,
@@ -116,6 +121,7 @@ export function registerSendCommands(cli: Cli.Cli) {
     options: z.object({
       recipients: z.array(z.string()).optional().describe('A "recipient,amount" line, instead of a file'),
       nft: z.boolean().optional().describe('The lines carry NFT token ids, not amounts'),
+      each: eachOption,
     }),
     alias: { recipients: 'r' },
     mcp: readOnly,
@@ -124,7 +130,8 @@ export function registerSendCommands(cli: Cli.Cli) {
       errors: z.array(z.object({ line: z.number(), text: z.string(), reason: z.string() })),
     }),
     run: explained(async ({ args, options }) => {
-      const result = parseRecipients(await recipientsText(args.file, options.recipients), options.nft ?? false)
+      checkEach(options.each, options.nft ?? false)
+      const result = parseRecipients(await recipientsText(args.file, options.recipients), options.nft ?? false, options.each)
       return said(result, checkedLinesText(result))
     }),
   })

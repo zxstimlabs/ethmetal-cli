@@ -17,11 +17,11 @@ const ownerSchema = {
 }
 
 const usd = {
-  priceUsd: z.string().nullable().describe('USD price, when the ETHmetal API is set and has one'),
+  priceUsd: z.string().nullable().describe('USD price, when there is one'),
   valueUsd: z.string().nullable().describe('USD value, to the cent'),
 }
 
-const priceProblem = z.string().nullable().describe('Why prices are missing, when the ETHmetal API was asked and failed')
+const priceProblem = z.string().nullable().describe('Why prices are missing, when a source was asked and failed')
 
 const nftSchema = z.object({ chainId: z.number(), address: z.string(), name: z.string(), symbol: z.string(), standard: z.string() })
 
