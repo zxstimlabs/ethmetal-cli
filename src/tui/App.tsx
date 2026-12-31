@@ -9,8 +9,9 @@ import { Logo } from './components/Logo'
 import { Panel } from './components/Panel'
 import { TabBar } from './components/TabBar'
 import { useKeys } from './keys'
-import { fitsSideBySide, PANEL_IDS, type PanelId, pages } from './pages'
+import { APP_PADDING, fitsSideBySide, PANEL_CHROME, PANEL_GAP, PANEL_IDS, type PanelId, pages } from './pages'
 import { ContactsPanel } from './panels/Contacts'
+import { EthChartPanel, EthPricePanel } from './panels/EthPrice'
 import { AccountPanel, BalancesPanel } from './panels/Home'
 import { PortfolioPanel, WalletsPanel } from './panels/Portfolio'
 import { ApprovalsPanel, RevokePanel } from './panels/Revoke'
@@ -39,6 +40,8 @@ export function App({ lookup }: AppProps) {
 const PANEL_BODIES: Record<PanelId, () => ReactNode> = {
   portfolio: () => <PortfolioPanel />,
   wallets: () => <WalletsPanel />,
+  price: () => <EthPricePanel />,
+  chart: () => <EthChartPanel />,
   account: () => <AccountPanel />,
   balances: () => <BalancesPanel />,
   send: () => <SendPanel />,
@@ -52,7 +55,7 @@ const PANEL_BODIES: Record<PanelId, () => ReactNode> = {
 }
 
 type Nav = { page: number; panel: number; help: boolean }
-type PanelControls = Omit<PanelApi, 'active'>
+type PanelControls = Omit<PanelApi, 'active' | 'width'>
 
 /** The app opens on the portfolio, or on Wallets while there are none to show. */
 const firstPanel = (): Nav => ({ page: 0, panel: loadWallets().length ? 0 : 1, help: false })
@@ -102,6 +105,9 @@ function Shell() {
   const typing = Boolean(typingBy[panel.id]) && !nav.help
   const sideBySide = fitsSideBySide(columns, page.panels.length, page.panelWidth)
 
+  const beside = sideBySide ? page.panels.length : 1
+  const width = Math.floor((columns - APP_PADDING - PANEL_GAP * (beside - 1)) / beside) - PANEL_CHROME
+
   useKeys((input, key) => {
     if (app.problem) app.dismissProblem()
     const current = navRef.current
@@ -143,7 +149,7 @@ function Shell() {
           <Box gap={1}>
             {page.panels.map((def, i) => (
               <Panel key={def.id} title={def.title} active={i === nav.panel} hidden={!sideBySide && i !== nav.panel}>
-                <PanelContext.Provider value={{ active: i === nav.panel && !nav.help, ...(apis[def.id] ?? noop) }}>{PANEL_BODIES[def.id]()}</PanelContext.Provider>
+                <PanelContext.Provider value={{ active: i === nav.panel && !nav.help, width, ...(apis[def.id] ?? noop) }}>{PANEL_BODIES[def.id]()}</PanelContext.Provider>
               </Panel>
             ))}
           </Box>

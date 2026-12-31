@@ -1,17 +1,19 @@
 import { logoLine } from '../tui/logo'
 import { errorText } from '../tui/util'
 import { approvalsMenu } from './approvals'
+import { ethPriceMenu } from './eth-price'
 import { balancesMenu, batchMenu, sendMenu } from './funds'
 import { Back, choose, loadMenuState, type MenuState, p, Shown } from './kit'
 import { accountMenu, contactsMenu, settingsMenu } from './settings'
 import { portfolioMenu, walletsMenu } from './portfolio'
 import { swapMenu } from './swap'
 
-type Action = 'portfolio' | 'wallets' | 'balances' | 'send' | 'batch' | 'swap' | 'approvals' | 'contacts' | 'account' | 'settings' | 'app' | 'quit'
+type Action = 'portfolio' | 'wallets' | 'price' | 'balances' | 'send' | 'batch' | 'swap' | 'approvals' | 'contacts' | 'account' | 'settings' | 'app' | 'quit'
 
 const actions: Record<Exclude<Action, 'app' | 'quit'>, (state: MenuState) => Promise<void>> = {
   portfolio: portfolioMenu,
   wallets: walletsMenu,
+  price: ethPriceMenu,
   balances: balancesMenu,
   send: sendMenu,
   batch: batchMenu,
@@ -37,6 +39,7 @@ export async function runMenu(): Promise<'app' | undefined> {
       action = await choose<Action>(`${where}. What would you like to do?`, [
         { value: 'portfolio', label: 'Portfolio', hint: 'what your wallets hold, in dollars' },
         { value: 'wallets', label: 'Wallets…', hint: 'add, rename, reorder, remove' },
+        { value: 'price', label: 'ETH price…', hint: 'now, or any moment since 2019, and a chart' },
         { value: 'balances', label: 'Balances', hint: 'ETH, tokens and NFTs of one address, on one chain' },
         { value: 'send', label: 'Send', hint: 'ETH, a token or an NFT' },
         { value: 'batch', label: 'Batch send', hint: 'to many recipients, in one transaction' },

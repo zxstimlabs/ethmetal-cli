@@ -3,6 +3,7 @@ import { account } from './commands/account'
 import { registerApprovalCommands } from './commands/approvals'
 import { registerAssetCommands } from './commands/assets'
 import { contacts } from './commands/contacts'
+import { registerEthPriceCommands } from './commands/eth-price'
 import { registerPortfolioCommands } from './commands/portfolio'
 import { registerSendCommands } from './commands/send'
 import { rpc, settings } from './commands/settings'
@@ -70,6 +71,7 @@ cli.command('help', {
 
 cli.command(wallets).command(account).command(contacts).command(settings).command(rpc)
 registerPortfolioCommands(cli)
+registerEthPriceCommands(cli)
 registerAssetCommands(cli)
 registerSendCommands(cli)
 registerSwapCommands(cli)

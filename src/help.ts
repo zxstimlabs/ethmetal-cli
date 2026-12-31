@@ -74,6 +74,13 @@ export const SECTIONS: { title: string; commands: [name: string, summary: string
     ],
   },
   {
+    title: "ETH's price",
+    commands: [
+      ['eth-price', "Now, or at any moment since 2019, from Uniswap's pools, with a proof if you ask"],
+      ['eth-price-chart', 'Over a day, a week, a month, a year, or since 2019'],
+    ],
+  },
+  {
     title: 'Account',
     commands: [['account', 'The address ethmetal acts as, view-only: no key needed']],
   },

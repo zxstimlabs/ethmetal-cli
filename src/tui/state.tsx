@@ -80,13 +80,15 @@ export function AppStateProvider({ children, lookup }: { children: ReactNode; lo
 export type PanelApi = {
   /** The panel has the keys. */
   active: boolean
+  /** The columns its content has. */
+  width: number
   /** A field in the panel is taking keys: letters and digits stop being shortcuts. */
   setTyping: (typing: boolean) => void
   /** Keys for the hint line while this panel is active; undefined restores the default. */
   setHint: (hint: string | undefined) => void
 }
 
-export const PanelContext = createContext<PanelApi>({ active: false, setTyping: () => {}, setHint: () => {} })
+export const PanelContext = createContext<PanelApi>({ active: false, width: 76, setTyping: () => {}, setHint: () => {} })
 
 export function usePanel(): PanelApi {
   return useContext(PanelContext)

@@ -8,6 +8,7 @@ import { ZROUTER } from '../src/lib/swap'
 import { App } from '../src/tui/App'
 import { ALICE, SCREEN_WAIT_MS, SLOW_TEST_MS, USDC, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
+import { mergeServer } from './merge-server'
 import { startWallets, stopAll } from './portfolio-chains'
 
 // Every test here drives the app through a whole flow.
@@ -137,6 +138,30 @@ describe('the portfolio in the app', () => {
   })
 })
 
+describe('ETH price in the app', () => {
+  test('goes to a past moment, proves it, takes a typed one, and draws the chart', async () => {
+    const server = mergeServer()
+    await setRpc('ethereum', server.url)
+    const app = await drive(140, server.stop)
+    try {
+      await app.press('7')
+      await app.waitFor('$2,000.00, unchanged over the last 30 days')
+      await app.press('\u001B[C')
+      await app.waitFor('$1,597.51 for 1 ETH')
+      expect(app.frame()).toContain('15,537,394, 15 Sep 2022, 06:42:59 UTC')
+      await app.press('p')
+      await app.waitFor('✓ liquidity (slot 4): 13770977509617598277')
+      await app.press('t', '2018-01-01', ENTER)
+      await app.waitFor("There's no price before 21 Jan 2019")
+      await app.press(ESC)
+      await app.press(TAB, '\u001B[D')
+      await app.waitFor('$2,000.00, unchanged over the last week')
+    } finally {
+      await app.done()
+    }
+  })
+})
+
 describe('the app', () => {
   test('sets the account on its page', async () => {
     const app = await renderApp()
@@ -213,7 +238,7 @@ describe('the app', () => {
   test('changes the default chain in Settings', async () => {
     const app = await renderApp()
     try {
-      await app.press('7')
+      await app.press('8')
       await app.waitFor('Default chain')
       await app.press(ENTER)
       await app.waitFor('The default chain is arbitrum')

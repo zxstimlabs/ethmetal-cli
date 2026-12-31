@@ -27,7 +27,7 @@ export function when(seconds: number): string {
 
 const utcDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 
-/** A time in Unix seconds in UTC, to the second: "15 Sept 2022, 06:42:59 UTC". For a moment on the chain, the same for everyone. */
+/** A time in Unix seconds in UTC, to the second: "15 Sep 2022, 06:42:59 UTC". For a moment on the chain, the same for everyone. */
 export function utc(seconds: number): string {
   const date = new Date(seconds * 1000)
   return `${utcDay.format(date)}, ${date.toISOString().slice(11, 19)} UTC`

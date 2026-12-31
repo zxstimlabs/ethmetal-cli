@@ -4,7 +4,7 @@
  * between its panels.
  */
 
-export type PanelId = 'portfolio' | 'wallets' | 'account' | 'balances' | 'send' | 'batch' | 'swap' | 'approvals' | 'revoke' | 'contacts' | 'network' | 'rpc'
+export type PanelId = 'portfolio' | 'wallets' | 'price' | 'chart' | 'account' | 'balances' | 'send' | 'batch' | 'swap' | 'approvals' | 'revoke' | 'contacts' | 'network' | 'rpc'
 
 export type PanelDef = { id: PanelId; title: string }
 
@@ -54,6 +54,14 @@ export const pages: [PageDef, ...PageDef[]] = [
   },
   { label: 'Contacts', panels: [{ id: 'contacts', title: 'Contacts' }] },
   {
+    label: 'Price',
+    panelWidth: 60,
+    panels: [
+      { id: 'price', title: 'ETH price' },
+      { id: 'chart', title: 'Chart' },
+    ],
+  },
+  {
     label: 'Settings',
     panels: [
       { id: 'network', title: 'Network' },
@@ -67,6 +75,8 @@ export const PANEL_IDS = pages.flatMap((p) => p.panels.map((panel) => panel.id))
 /** Border, padding and a full 42-character address. Addresses are never truncated. */
 export const PANEL_MIN_WIDTH = 46
 export const PANEL_GAP = 1
+/** A panel's border and padding, both sides. */
+export const PANEL_CHROME = 4
 /** The app's own horizontal padding, both sides. */
 export const APP_PADDING = 2
 

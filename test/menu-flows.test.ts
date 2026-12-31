@@ -10,7 +10,8 @@ import { ZROUTER } from '../src/lib/swap'
 import { customTokens } from '../src/lib/tokens'
 import { ALICE, BOB, SLOW_TEST_MS, USDC, useTempHome, VITALIK, WETH } from './helpers'
 import { mockChain } from './mock-chain'
-import { startWallets, stopAll } from './portfolio-chains'
+import { mergeServer } from './merge-server'
+import { startWallets, stopAll, stops } from './portfolio-chains'
 
 // The menus' flows, walked through end to end against the mock chain. clack
 // is replaced by a script: each prompt takes the next answer, text goes
@@ -106,6 +107,7 @@ const { balancesMenu, batchMenu, sendMenu } = await import('../src/menu/funds')
 const { swapMenu } = await import('../src/menu/swap')
 const { approvalsMenu } = await import('../src/menu/approvals')
 const { contactsMenu, settingsMenu } = await import('../src/menu/settings')
+const { ethPriceMenu } = await import('../src/menu/eth-price')
 const { portfolioMenu, walletsMenu } = await import('../src/menu/portfolio')
 
 useTempHome()
@@ -175,6 +177,17 @@ describe('wallets and portfolio in the menus', () => {
     expect(out).toContain('Savings is number 1 now')
     expect(out).toContain(`Acting as Cold: ${VITALIK}`)
     expect(loadWallets().map((w) => w.label)).toEqual(['Cold'])
+  })
+
+  test('ETH price: a past moment, proven, one typed wrong first, and a chart', async () => {
+    const server = mergeServer()
+    stops.push(server.stop)
+    await setRpc('ethereum', server.url)
+    const out = await walk(ethPriceMenu, pick('The Merge'), pick('Prove it'))
+    expect(out).toContain('✓ 1 ETH was $1,597.51 on 15 Sep 2022, 06:42:59 UTC')
+    expect(out).toContain('✓ sqrtPriceX96 (slot 0)')
+    expect(await walk(ethPriceMenu, pick('Another moment…'), type('someday'), type('2022-09-15 06:42:59'), pick('Back to the menu'))).toContain('"someday" isn\'t a time')
+    expect(await walk(ethPriceMenu, pick('A chart…'), pick('The last week'))).toMatch(/\$2,000\.00 │/)
   })
 
   test('settings: public servers and token prices, on or off', async () => {
