@@ -4,7 +4,7 @@ import { type ApprovalKind, buildRevoke, buildRevokeAll, getApprovals, unreadApp
 import type { Plan } from '../../lib/plan'
 import { Form, type FormValues } from '../components/Form'
 import { Review } from '../components/Review'
-import { moveCursor, ScrollList } from '../components/ScrollList'
+import { moveCursor, ScrollList, useListHeight } from '../components/ScrollList'
 import { Busy } from '../components/Spinner'
 import { useLoad } from '../data'
 import { useKeys } from '../keys'
@@ -27,6 +27,8 @@ export function ApprovalsPanel() {
   const loaded = useLoad(`${owner}:${app.chain}:${tick}`, () => getApprovals({ target: owner, chain: app.chain }), { skip: !owner, onError: (e) => setError(errorText(e)) })
   const approvals = loaded.data?.approvals ?? []
   const listing = !flow.plan && !flow.busy
+  const unread = loaded.data && unreadApprovals(loaded.data)
+  const height = useListHeight(unread ? 21 : 18, { lines: 2, max: 5 })
 
   useEffect(() => setHint(listing ? '↑↓ move · enter revoke · a revoke all unlimited · r refresh' : undefined), [listing, setHint])
 
@@ -64,15 +66,14 @@ export function ApprovalsPanel() {
   if (loaded.loading && !loaded.data) return <Busy message={`Checking approvals on ${app.chain}…`} />
 
   const checked = loaded.data?.checked
-  const unread = loaded.data && unreadApprovals(loaded.data)
   return (
     <Box flexDirection="column" gap={1}>
       {unread && <Text color="yellow">! {unread}</Text>}
       <ScrollList
         index={cursor}
         active={active}
-        height={5}
-        empty={<Text color="green">No live approvals found.</Text>}
+        height={height}
+        empty={unread ? <Text dimColor>No live approvals among those that answered.</Text> : <Text color="green">No live approvals found.</Text>}
         items={approvals.map((a) => ({
           key: `${a.token}:${a.spender}:${a.kind}`,
           node: (

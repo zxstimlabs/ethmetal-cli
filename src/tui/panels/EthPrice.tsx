@@ -1,4 +1,4 @@
-import { Box, Text } from 'ink'
+import { Box, Text, useWindowSize } from 'ink'
 import { useEffect, useState } from 'react'
 import type { EthPriceResult, ReadingProof } from '../../lib/eth-price'
 import { chartRanges, loadPriceChart, lookUpEthPrice, nowSeconds, parseMoment, PRESETS, proveEthPrice } from '../../lib/eth-price-lookup'
@@ -28,14 +28,19 @@ export function EthPricePanel() {
   const [progress, setProgress] = useState<string>()
   const [error, setError] = useState<{ key: string; text: string }>()
   const [proof, setProof] = useState<{ of: EthPriceResult; proof: ReadingProof }>()
+  const [folded, setFolded] = useState(false)
   const [proving, setProving] = useState<string>()
   const at = typed ?? PRESETS[preset]?.at ?? null
   const key = `${at ?? 'now'} ${turn}`
   // Only its own keys look it up again: another setting changing says nothing about this price.
   const { data: result, loading } = useLoad(key, () => withProgress(setProgress, () => lookUpEthPrice(at ?? nowSeconds())), { revision: 0, onError: (e) => setError({ key, text: errorText(e) }) })
   const proven = result && proof?.of === result ? proof.proof : undefined
+  // The proof and the facts together are taller than a short terminal: there, one takes the other's place.
+  const { rows } = useWindowSize()
+  const showProof = proven && !folded
+  const showFacts = !showProof || rows >= 34
 
-  useEffect(() => setHint(editing ? undefined : '←→ moment · t type a time · p prove it · r again'), [editing, setHint])
+  useEffect(() => setHint(editing ? undefined : `←→ moment · t type a time · p ${proven ? (folded ? 'show the proof' : 'hide the proof') : 'prove it'} · r again`), [editing, proven, folded, setHint])
 
   useKeys(
     async (input, k) => {
@@ -45,8 +50,10 @@ export function EthPricePanel() {
       }
       if (input === 't') return setEditing(true)
       if (input === 'r') return setTurn((t) => t + 1)
-      if (input === 'p' && result && !proving && !proven) {
+      if (input === 'p' && proven) return setFolded((f) => !f)
+      if (input === 'p' && result && !proving) {
         setError(undefined)
+        setFolded(false)
         try {
           setProof({ of: result, proof: await track(setProving, 'Getting the proof…', () => proveEthPrice(result)) })
         } catch (e) {
@@ -90,9 +97,9 @@ export function EthPricePanel() {
               ! {w}
             </Text>
           ))}
-          <Facts facts={priceFacts(result)} />
+          {showFacts && <Facts facts={priceFacts(result)} />}
           {proving && <Busy message={proving} />}
-          {proven && (
+          {showProof && (
             <Box flexDirection="column">
               <Text color="green">Proven from the block's state root, on this computer</Text>
               <Facts facts={proofFacts(proven)} />

@@ -2,8 +2,11 @@ import { Cli, z } from 'incur'
 import { ownerAddress } from '../lib/account'
 import { getBalance, getNftHoldings, getTokenBalances } from '../lib/balances'
 import { chainNames, chains } from '../lib/chains'
+import { count } from '../lib/explain'
 import { addCustomNft, addCustomToken, customNfts, customTokens, removeCustomNft, removeCustomToken } from '../lib/tokens'
-import { chainFrom, chainOption, readOnly, rpcOption, tokenSchema } from './shared'
+import { addedText, balanceText, nftsText, tokensText } from '../lib/text'
+import { explained, type Next, said, shellWord } from './explain'
+import { chainFrom, chainOption, onChain, readOnly, rpcOption, tokenSchema } from './shared'
 
 const targetArg = z.string().optional().describe('0x address, ENS name or contact (default: the account)')
 
@@ -21,6 +24,9 @@ const usd = {
 const priceProblem = z.string().nullable().describe('Why prices are missing, when the ETHmetal API was asked and failed')
 
 const nftSchema = z.object({ chainId: z.number(), address: z.string(), name: z.string(), symbol: z.string(), standard: z.string() })
+
+/** The whole of what an address holds, on every chain. */
+const everything = (target: string): Next => ({ command: `portfolio ${shellWord(target)}`, description: 'all it holds, on every chain, in dollars' })
 
 export function registerAssetCommands(cli: Cli.Cli) {
   cli.command('balance', {
@@ -42,11 +48,12 @@ export function registerAssetCommands(cli: Cli.Cli) {
       { args: { target: 'vitalik.eth' }, description: 'Balance on your default chain' },
       { args: { target: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045' }, options: { chain: 'base' }, description: 'Balance on Base' },
     ],
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       const chain = chainFrom(options.chain)
       const target = args.target ?? (await ownerAddress(undefined, chain)).address
-      return getBalance({ target, chain, rpcUrl: options.rpc })
-    },
+      const balance = await getBalance({ target, chain, rpcUrl: options.rpc })
+      return said(balance, { text: balanceText(balance), next: [everything(target)] })
+    }),
   })
 
   cli.command('tokens', {
@@ -72,12 +79,13 @@ export function registerAssetCommands(cli: Cli.Cli) {
       ),
       priceProblem,
     }),
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       const chain = chainFrom(options.chain)
       const owner = await ownerAddress(args.target, chain, options.rpc)
       const held = await getTokenBalances({ owner: owner.address, chain, rpcUrl: options.rpc, all: options.all })
-      return { address: owner.address, ensName: owner.ensName, chain, ...held }
-    },
+      const data = { address: owner.address, ensName: owner.ensName, chain, ...held }
+      return said(data, { text: tokensText(data), next: [everything(args.target ?? owner.address), { command: `token add <address>${onChain(chain)}`, description: "one that isn't listed" }] })
+    }),
   })
 
   cli.command('nfts', {
@@ -101,11 +109,12 @@ export function registerAssetCommands(cli: Cli.Cli) {
         }),
       ),
     }),
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       const chain = chainFrom(options.chain)
       const owner = await ownerAddress(args.target, chain, options.rpc)
-      return { address: owner.address, ensName: owner.ensName, chain, collections: await getNftHoldings({ owner: owner.address, chain, rpcUrl: options.rpc }) }
-    },
+      const data = { address: owner.address, ensName: owner.ensName, chain, collections: await getNftHoldings({ owner: owner.address, chain, rpcUrl: options.rpc }) }
+      return said(data, { text: nftsText(data), next: [{ command: `nft add <address>${onChain(chain)}`, description: "a collection that isn't listed" }] })
+    }),
   })
 
   const token = Cli.create('token', { description: 'Tokens you add to the bundled list (custom tokens)' })
@@ -114,21 +123,31 @@ export function registerAssetCommands(cli: Cli.Cli) {
     args: z.object({ address: z.string().describe('Token contract address') }),
     options: z.object({ chain: chainOption, rpc: rpcOption }),
     output: tokenSchema,
-    run: async ({ args, options }) => addCustomToken(chainFrom(options.chain), args.address, options.rpc),
+    run: explained(async ({ args, options }) => {
+      const chain = chainFrom(options.chain)
+      const added = await addCustomToken(chain, args.address, options.rpc)
+      return said(added, { text: `Added ${addedText(added)}, with ${count(added.decimals, 'decimal')}. It counts in your portfolio and your token balances from now on.`, next: [{ command: `tokens${onChain(chain)}`, description: "the account's balances" }] })
+    }),
   })
   token.command('remove', {
     description: 'Remove an added token',
     args: z.object({ address: z.string().describe('Token contract address') }),
     options: z.object({ chain: chainOption }),
     output: tokenSchema,
-    run: ({ args, options }) => removeCustomToken(chainFrom(options.chain), args.address),
+    run: explained(({ args, options }) => {
+      const removed = removeCustomToken(chainFrom(options.chain), args.address)
+      return said(removed, `Removed ${addedText(removed)}. It no longer counts in your portfolio, unless it's on the bundled list.`)
+    }),
   })
   token.command('list', {
     description: 'List added tokens',
     options: z.object({ chain: chainOption.describe('Only this chain (default: every chain)') }),
     mcp: readOnly,
     output: z.object({ tokens: z.array(tokenSchema) }),
-    run: ({ options }) => ({ tokens: customTokens().filter((t) => !options.chain || t.chainId === chains[options.chain].id) }),
+    run: explained(({ options }) => {
+      const tokens = customTokens().filter((t) => !options.chain || t.chainId === chains[options.chain].id)
+      return said({ tokens }, tokens.length ? `You added ${count(tokens.length, 'token')}:\n\n${tokens.map((t) => `  ${addedText(t)}`).join('\n')}` : { text: "You haven't added any tokens. Balances and the portfolio look for the bundled ones.", next: [{ command: 'token add <address>', description: 'add one by its contract' }] })
+    }),
   })
 
   const nft = Cli.create('nft', { description: 'NFT collections you add to the bundled list' })
@@ -137,21 +156,31 @@ export function registerAssetCommands(cli: Cli.Cli) {
     args: z.object({ address: z.string().describe('Collection contract address') }),
     options: z.object({ chain: chainOption, rpc: rpcOption }),
     output: nftSchema,
-    run: async ({ args, options }) => addCustomNft(chainFrom(options.chain), args.address, options.rpc),
+    run: explained(async ({ args, options }) => {
+      const chain = chainFrom(options.chain)
+      const added = await addCustomNft(chain, args.address, options.rpc)
+      return said(added, { text: `Added ${addedText(added)}. Its NFTs show among yours from now on.`, next: [{ command: `nfts${onChain(chain)}`, description: "the account's NFTs" }] })
+    }),
   })
   nft.command('remove', {
     description: 'Remove an added collection',
     args: z.object({ address: z.string().describe('Collection contract address') }),
     options: z.object({ chain: chainOption }),
     output: nftSchema,
-    run: ({ args, options }) => removeCustomNft(chainFrom(options.chain), args.address),
+    run: explained(({ args, options }) => {
+      const removed = removeCustomNft(chainFrom(options.chain), args.address)
+      return said(removed, `Removed ${addedText(removed)}.`)
+    }),
   })
   nft.command('list', {
     description: 'List added collections',
     options: z.object({ chain: chainOption.describe('Only this chain (default: every chain)') }),
     mcp: readOnly,
     output: z.object({ collections: z.array(nftSchema) }),
-    run: ({ options }) => ({ collections: customNfts().filter((c) => !options.chain || c.chainId === chains[options.chain].id) }),
+    run: explained(({ options }) => {
+      const collections = customNfts().filter((c) => !options.chain || c.chainId === chains[options.chain].id)
+      return said({ collections }, collections.length ? `You added ${count(collections.length, 'collection')}:\n\n${collections.map((c) => `  ${addedText(c)}`).join('\n')}` : { text: "You haven't added any collections. NFTs are looked for in the bundled ones.", next: [{ command: 'nft add <address>', description: 'add one by its contract' }] })
+    }),
   })
 
   cli.command(token).command(nft)

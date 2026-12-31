@@ -1,8 +1,11 @@
 import { type Cli, z } from 'incur'
 import { type BatchAsset, buildBatchSend, parseRecipients } from '../lib/batch'
+import { chains } from '../lib/chains'
 import { AppError } from '../lib/errors'
 import { readTextInput } from '../lib/input'
 import { buildNftSend, buildSend, MESSAGE_MAX_BYTES } from '../lib/send'
+import { batchLines, checkedLinesText, planText } from '../lib/text'
+import { explained, said } from './explain'
 import { chainFrom, PLAN_HINT, planOptions, planShape, readOnly } from './shared'
 
 const recipientsSchema = z.array(z.object({ address: z.string(), name: z.string().nullable().describe('The ENS name or contact it was given as'), amount: z.string(), raw: z.string() }))
@@ -40,8 +43,10 @@ export function registerSendCommands(cli: Cli.Cli) {
       { args: { amount: '25', to: 'alice' }, options: { token: 'USDC', from: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045' }, description: 'USDC to a contact, from another address' },
     ],
     hint: PLAN_HINT,
-    run: ({ args, options }) =>
-      buildSend({ chain: chainFrom(options.chain), from: options.from, to: args.to, amount: args.amount, token: options.token, message: options.message, rpcUrl: options.rpc, estimateGas: options.estimate }),
+    run: explained(async ({ args, options }) => {
+      const plan = await buildSend({ chain: chainFrom(options.chain), from: options.from, to: args.to, amount: args.amount, token: options.token, message: options.message, rpcUrl: options.rpc, estimateGas: options.estimate })
+      return said(plan, planText(plan))
+    }),
   })
 
   cli.command('send-nft', {
@@ -56,8 +61,10 @@ export function registerSendCommands(cli: Cli.Cli) {
     output: z.object(planShape),
     examples: [{ args: { collection: 'BAYC', tokenId: '1234', to: 'alice' } }],
     hint: PLAN_HINT,
-    run: ({ args, options }) =>
-      buildNftSend({ chain: chainFrom(options.chain), from: options.from, to: args.to, collection: args.collection, tokenId: args.tokenId, rpcUrl: options.rpc, estimateGas: options.estimate }),
+    run: explained(async ({ args, options }) => {
+      const plan = await buildNftSend({ chain: chainFrom(options.chain), from: options.from, to: args.to, collection: args.collection, tokenId: args.tokenId, rpcUrl: options.rpc, estimateGas: options.estimate })
+      return said(plan, planText(plan))
+    }),
   })
 
   const lineHelp = 'One "recipient,amount" per line (for NFTs, "recipient,tokenId"); a recipient is a 0x address, an ENS name or a contact. Blank lines, # comments and an "address,…" header are skipped.'
@@ -88,16 +95,19 @@ export function registerSendCommands(cli: Cli.Cli) {
       { args: { file: 'drop.txt' }, options: { nft: 'BAYC' }, description: 'NFTs: lines of recipient,tokenId' },
     ],
     hint: PLAN_HINT,
-    run: async ({ args, options }) =>
-      buildBatchSend({
-        chain: chainFrom(options.chain),
+    run: explained(async ({ args, options }) => {
+      const chain = chainFrom(options.chain)
+      const plan = await buildBatchSend({
+        chain,
         from: options.from,
         text: await recipientsText(args.file, options.recipients),
         asset: batchAsset(options.token, options.nft),
         approveMax: options.approveMax,
         rpcUrl: options.rpc,
         estimateGas: options.estimate,
-      }),
+      })
+      return said(plan, planText(plan, batchLines(plan, chains[chain].nativeCurrency.symbol)))
+    }),
   })
 
   cli.command('batch-check', {
@@ -113,6 +123,9 @@ export function registerSendCommands(cli: Cli.Cli) {
       valid: z.array(z.object({ line: z.number(), recipient: z.string(), amount: z.string() })),
       errors: z.array(z.object({ line: z.number(), text: z.string(), reason: z.string() })),
     }),
-    run: async ({ args, options }) => parseRecipients(await recipientsText(args.file, options.recipients), options.nft ?? false),
+    run: explained(async ({ args, options }) => {
+      const result = parseRecipients(await recipientsText(args.file, options.recipients), options.nft ?? false)
+      return said(result, checkedLinesText(result))
+    }),
   })
 }

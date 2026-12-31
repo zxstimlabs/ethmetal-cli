@@ -5,7 +5,7 @@ import type { Contact } from '../../types/contact'
 import { chainList } from '../../lib/chains'
 import { addContact, removeContact, searchContacts } from '../../lib/contacts'
 import { Form, type FormValues } from '../components/Form'
-import { moveCursor, ScrollList } from '../components/ScrollList'
+import { moveCursor, ScrollList, useListHeight } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
 import { useKeys } from '../keys'
@@ -26,6 +26,7 @@ export function ContactsPanel() {
   const [status, setStatus] = useState<Status>()
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
+  const height = useListHeight(15 + (query ? 2 : 0) + (status ? 2 : 0), { lines: 3, max: 5 })
 
   useEffect(() => setHint(mode === 'list' ? HINT : undefined), [mode, setHint])
 
@@ -120,7 +121,7 @@ export function ContactsPanel() {
       <ScrollList
         index={cursor}
         active={active}
-        height={5}
+        height={height}
         empty={<Text dimColor>{query ? 'No contacts match.' : 'No contacts yet. Press a to add one.'}</Text>}
         items={contacts.map((c) => ({
           key: c.id,

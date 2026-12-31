@@ -6,7 +6,7 @@ import type { BatchPlan } from '../src/lib/batch'
 import type { Plan } from '../src/lib/plan'
 import type { SwapQuote } from '../src/lib/swap'
 import type { TokenListToken } from '../src/lib/tokens'
-import { approvalLabel, balanceLines, batchLines, contactLines, parseErrorLines, planLines, quoteLines, shortData, wrapWords } from '../src/menu/format'
+import { approvalLabel, balanceLines, batchLines, contactLines, parseErrorLines, planLines, quoteLines, shortData, wrapWords } from '../src/lib/text'
 import { checkAmount } from '../src/menu/funds'
 import { ALICE, USDC, VITALIK } from './helpers'
 

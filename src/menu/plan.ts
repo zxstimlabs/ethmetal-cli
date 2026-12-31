@@ -1,6 +1,6 @@
 import { copyToClipboard } from '../lib/clipboard'
 import { type Plan, planJson } from '../lib/plan'
-import { planLines, VIEW_ONLY_NOTICE } from './format'
+import { planLines, VIEW_ONLY_NOTICE } from '../lib/text'
 import { choose, p } from './kit'
 
 /**

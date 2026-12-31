@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { Cli, z } from 'incur'
 import { maxUint256, parseEther } from 'viem'
 import cli from '../src/cli'
-import { renderHelp, SECTIONS, USAGE_COMMANDS } from '../src/help'
+import { helpRequest, renderHelp, SECTIONS, USAGE_COMMANDS } from '../src/help'
 import { PERMIT2 } from '../src/lib/approvals'
 import { BATCH_DISTRIBUTOR } from '../src/lib/batch'
 import { ZROUTER } from '../src/lib/swap'
@@ -139,6 +139,16 @@ describe('the CLI', () => {
 
 const topLevel = () => renderHelp(cli, []).text
 
+/** Every command's path, groups included. */
+function paths(map: unknown = Cli.toCommands.get(cli), prefix: string[] = []): string[][] {
+  if (!(map instanceof Map)) return []
+  return [...map.entries()].flatMap(([name, entry]: [unknown, unknown]) => {
+    if (typeof entry !== 'object' || entry === null || '_alias' in entry) return []
+    const path = [...prefix, String(name)]
+    return [path, ...('commands' in entry ? paths(entry.commands, path) : [])]
+  })
+}
+
 describe('help', () => {
   test('lists every command once, in a section or the usage lines', () => {
     const listed = [...SECTIONS.flatMap((s) => s.commands.map(([name]) => name.split(' ')[0] ?? '')), ...USAGE_COMMANDS]
@@ -160,6 +170,32 @@ describe('help', () => {
     const { text, ok } = renderHelp(cli, ['swp'])
     expect(ok).toBe(false)
     expect(text).toContain('ethmetal help swap')
+  })
+
+  test('fits the width it is given, apart from commands and words that cannot break', () => {
+    for (const width of [60, 80, 100]) {
+      for (const path of [[], ...paths()]) {
+        for (const line of renderHelp(cli, path, { width, color: false }).text.split('\n')) {
+          if (line.length <= width || line.trimStart().startsWith('ethmetal ')) continue
+          expect({ path, line, words: line.trim().split(' ').length }).toEqual({ path, line, words: 1 })
+        }
+      }
+    }
+  })
+
+  test('says what every argument and option is for', () => {
+    // An option without a description would be the last thing on its line.
+    for (const path of paths()) {
+      const { text } = renderHelp(cli, path)
+      expect({ path, bare: text.split('\n').filter((line) => /^ {2}(--[\w-]+(, -\w)?( <[^>]+>)?|<?\w+>?)$/.test(line)) }).toEqual({ path, bare: [] })
+    }
+  })
+
+  test('tells which command a --help is about', () => {
+    expect([helpRequest(['help']), helpRequest(['--help'])]).toEqual([[], []])
+    expect(helpRequest(['send', '1', 'bob', '--help'])).toEqual(['send', '1', 'bob'])
+    expect(helpRequest(['wallets', 'add', '--label', 'x', '-h'])).toEqual(['wallets', 'add'])
+    expect(helpRequest(['balance', 'vitalik.eth'])).toBeNull()
   })
 
   test('no longer mentions SQL queries', () => {

@@ -16,6 +16,9 @@ export const estimateOption = z
 /** The options every command that builds transactions takes. */
 export const planOptions = { chain: chainOption, from: fromOption, rpc: rpcOption, estimate: estimateOption }
 
+/** `--chain base`, for a suggested command, when it isn't the default chain. */
+export const onChain = (chain: ChainName): string => (chain === defaultChain() ? '' : ` --chain ${chain}`)
+
 /** The --chain option, or the default chain from settings. */
 export function chainFrom(option: ChainName | undefined): ChainName {
   return option ?? defaultChain()

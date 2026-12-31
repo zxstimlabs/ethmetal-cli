@@ -1,7 +1,9 @@
 import { type Cli, z } from 'incur'
 import { buildRevoke, buildRevokeAll, getApprovals, KNOWN_SPENDERS } from '../lib/approvals'
 import { chainNames } from '../lib/chains'
-import { chainFrom, chainOption, PLAN_HINT, planOptions, planShape, readOnly, rpcOption } from './shared'
+import { approvalsText, planText } from '../lib/text'
+import { explained, said, shellWord } from './explain'
+import { chainFrom, chainOption, onChain, PLAN_HINT, planOptions, planShape, readOnly, rpcOption } from './shared'
 
 const spenderOption = z.array(z.string()).optional().describe('Also check this spender (a contract address)')
 const known = KNOWN_SPENDERS.map((s) => s.name.replace(/ \(.*\)$/, '')).join(', ')
@@ -37,7 +39,22 @@ export function registerApprovalCommands(cli: Cli.Cli) {
     }),
     examples: [{ options: { spender: ['0x1111111254EEB25477B68fb85Ed929f73A960582'] }, description: "The account's, also checking 1inch's v5 router" }],
     hint: 'Any other approval can be revoked by naming it: ethmetal revoke <token> <spender>.',
-    run: ({ args, options }) => getApprovals({ target: args.target, chain: chainFrom(options.chain), spenders: options.spender, rpcUrl: options.rpc }),
+    run: explained(async ({ args, options }) => {
+      const chain = chainFrom(options.chain)
+      const result = await getApprovals({ target: args.target, chain, spenders: options.spender, rpcUrl: options.rpc })
+      const [first] = result.approvals
+      const where = `${args.target ? ` --from ${shellWord(args.target)}` : ''}${onChain(chain)}`
+      const extra = (options.spender ?? []).map((s) => ` --spender ${s}`).join('')
+      return said(result, {
+        text: approvalsText(result),
+        next: first
+          ? [
+              { command: `revoke ${first.token} ${first.spender}${where}`, description: 'revoke the first, unsigned' },
+              ...(result.approvals.length > 1 ? [{ command: `revoke-all${where}${extra}`, description: 'revoke them all, unsigned' }] : []),
+            ]
+          : [],
+      })
+    }),
   })
 
   cli.command('revoke', {
@@ -47,8 +64,10 @@ export function registerApprovalCommands(cli: Cli.Cli) {
     alias: { chain: 'c' },
     output: z.object(planShape),
     hint: PLAN_HINT,
-    run: ({ args, options }) =>
-      buildRevoke({ chain: chainFrom(options.chain), from: options.from, targets: [{ token: args.token, spender: args.spender, kind: options.kind }], rpcUrl: options.rpc, estimateGas: options.estimate }),
+    run: explained(async ({ args, options }) => {
+      const plan = await buildRevoke({ chain: chainFrom(options.chain), from: options.from, targets: [{ token: args.token, spender: args.spender, kind: options.kind }], rpcUrl: options.rpc, estimateGas: options.estimate })
+      return said(plan, planText(plan))
+    }),
   })
 
   cli.command('revoke-all', {
@@ -57,7 +76,9 @@ export function registerApprovalCommands(cli: Cli.Cli) {
     alias: { chain: 'c' },
     output: z.object(planShape),
     hint: PLAN_HINT,
-    run: ({ options }) =>
-      buildRevokeAll({ chain: chainFrom(options.chain), from: options.from, unlimitedOnly: options.unlimitedOnly, spenders: options.spender, rpcUrl: options.rpc, estimateGas: options.estimate }),
+    run: explained(async ({ options }) => {
+      const plan = await buildRevokeAll({ chain: chainFrom(options.chain), from: options.from, unlimitedOnly: options.unlimitedOnly, spenders: options.spender, rpcUrl: options.rpc, estimateGas: options.estimate })
+      return said(plan, planText(plan))
+    }),
   })
 }

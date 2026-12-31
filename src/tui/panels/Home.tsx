@@ -4,7 +4,7 @@ import { getHoldings, type Holdings } from '../../lib/holdings'
 import { withProgress } from '../../lib/progress'
 import { addCustomToken, removeCustomToken } from '../../lib/tokens'
 import { Form } from '../components/Form'
-import { moveCursor, ScrollList } from '../components/ScrollList'
+import { moveCursor, ScrollList, useListHeight } from '../components/ScrollList'
 import { Busy } from '../components/Spinner'
 import { useLoad } from '../data'
 import { useKeys } from '../keys'
@@ -108,6 +108,8 @@ export function BalancesPanel() {
   const tokens = data?.tokens ?? []
   const nfts = data?.nfts ?? []
   const rows = tab === 'tokens' ? tokens.length : nfts.length
+  const problemRows = data?.problems.length ? data.problems.length * 2 + 1 : 0
+  const height = useListHeight(19 + problemRows + (other ? 1 : 0) + (status ? 2 : 0), { max: 8 })
 
   useKeys(
     (input, key) => {
@@ -190,7 +192,7 @@ export function BalancesPanel() {
         <ScrollList
           index={cursor}
           active={active}
-          height={8}
+          height={height}
           empty={<Text dimColor>{data.tokens ? 'No listed tokens held. Press a to add one by address.' : 'Unknown: press r to try again.'}</Text>}
           items={tokens.map((t) => ({
             key: t.address,
@@ -207,7 +209,7 @@ export function BalancesPanel() {
         <ScrollList
           index={cursor}
           active={active}
-          height={8}
+          height={height}
           empty={<Text dimColor>{data.nfts ? 'No NFTs held in the listed collections.' : 'Unknown: press r to try again.'}</Text>}
           items={nfts.map((n) => ({
             key: n.address,

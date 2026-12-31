@@ -1,6 +1,6 @@
 import { isAddress } from 'viem'
 import { type Approval, buildRevoke, getApprovals, KNOWN_SPENDERS, unreadApprovals } from '../lib/approvals'
-import { approvalLabel } from './format'
+import { approvalLabel } from '../lib/text'
 import { ask, choose, type MenuState, needAccount, p, run } from './kit'
 import { showPlan } from './plan'
 

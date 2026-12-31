@@ -1,12 +1,12 @@
 # ethmetal
 
-ETHmetal for the terminal, for people and for AI agents, on Ethereum, Arbitrum and Base. Follow any number of wallets and see what they hold together, in US dollars, and prepare sends, batch sends, swaps and token approvals.
+ETHmetal for the terminal, for people and for AI agents, on Ethereum, Arbitrum and Base. Follow any number of wallets see what they hold together in US dollars, look up ETH's price at any moment since 2019, and prepare sends, batch sends, swaps and token approvals.
 
 ethmetal is **view-only**. It holds no keys and sends nothing. Wallets are addresses it looks at. It acts as an address you give it, like the web app's impersonator, and every write (a send, a batch send, a swap, a revoke) comes out as **unsigned transactions** for your wallet to sign. Each one is simulated first, so a transaction that would fail says why before you sign anything.
 
 Three ways to use it, one set of features:
 
-- `ethmetal`: a full-screen app: Portfolio, then the web app's pages (Account, Send, Swap, Revoke, Contacts, Settings).
+- `ethmetal`: a full-screen app: Portfolio, the web app's pages (Account, Send, Swap, Revoke, Contacts), ETH's price, and Settings.
 - `ethmetal menu`: menus, one question at a time.
 - `ethmetal <command>`: a CLI for scripts and agents, with `--json`, `--llms` and `--mcp`.
 
@@ -30,6 +30,10 @@ ethmetal wallets                                   # also: rename, move, remove
 ethmetal portfolio                                 # all your wallets together, in dollars
 ethmetal portfolio vitalik.eth                     # one wallet, or any address
 ethmetal portfolio --asset USDC                    # one asset, across wallets and chains
+
+ethmetal eth-price                                 # ETH's price now, from Uniswap's pools
+ethmetal eth-price '2021-11-10 14:05' --proof      # at a past moment (UTC), proven
+ethmetal eth-price-chart 1y                        # 1d, 1w, 1m, 1y or all
 
 ethmetal account set vitalik.eth     # act as an address (view-only, no key)
 ethmetal balance                     # ETH
@@ -61,7 +65,7 @@ ethmetal rpc set ethereum https://my-node.example  # your own RPC (checked first
 
 `--chain` (`-c`) picks a chain for one command, and `--from` acts as another address for one command: an address, an ENS name, a contact or a wallet's label. `ethmetal help` lists every command; `ethmetal help <command>` shows its options and examples.
 
-At a terminal, the newer commands (wallets, portfolio, account, settings and rpc) answer in sentences. Scripts and agents get the fields.
+At a terminal, commands answer in sentences, with long calldata shortened. Scripts and agents get every field, whole, and so do you with `--json`.
 
 ### The portfolio
 
@@ -71,13 +75,19 @@ The portfolio adds up ether and 166 known tokens on the three chains, plus the t
 - **Amounts are exact.** No floating point touches a balance or a value.
 - **Prices.** Ether's comes from Uniswap's pools, read on Ethereum. Tokens' come from DefiLlama, which gets their contracts and never your addresses. A price it's unsure of, or a day old, isn't used.
 
+### ETH's price
+
+`ethmetal eth-price` reads the price from Uniswap's own pools of USDC and ETH on Ethereum, at the last block before the moment you ask for, back to January 2019. It takes the deepest pool at that block, says which one, and warns when it held under $100,000. No price service is involved.
+
+`--proof` checks the pool's values against the block's state root with a Merkle proof, on your computer, and fails if they disagree. The state root itself comes from the server: compare the block's hash with another source to rule that out too. A past moment needs a server that keeps old state, as rpc.zxstim.com does.
+
 ### Servers
 
 Each chain asks rpc.zxstim.com, then public servers when it doesn't answer (`ethmetal rpc list` names them). Your own server (`ethmetal rpc set`) is used alone. Every server is checked to be on the right chain, and errors name its host, never its URL, which may hold a key. A server sees the addresses it's asked about.
 
 ### Unsigned transactions
 
-Commands that write print a plan:
+Commands that write print a plan. Its fields, as scripts and agents get them:
 
 ```yaml
 summary: Swap 1000 USDC for about 0.3 ETH through zFi (slippage 0.3%)
@@ -125,7 +135,7 @@ src/
   cli.ts         the incur CLI
   help.ts        ethmetal help, rendered from the command tree
   commands/      incur commands: thin layer over lib
-  lib/           the logic: wallets, portfolio, prices, servers, balances, send, batch, swap, approvals, plans, storage
+  lib/           the logic: wallets, portfolio, prices, ETH's price (eth-price/), servers, balances, send, batch, swap, approvals, plans, storage
   tui/           the Ink app
   menu/          the clack menus
   data/          the web app's token and NFT lists, and the portfolio's checked tokens

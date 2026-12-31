@@ -3,12 +3,14 @@ import { stripVTControlCharacters } from 'node:util'
 import { render } from 'ink-testing-library'
 import { maxUint256, parseEther } from 'viem'
 import { setAccount } from '../src/lib/account'
+import { CHECKED_TOKENS } from '../src/lib/checked-tokens'
+import { addContact } from '../src/lib/contacts'
 import { setRpc } from '../src/lib/settings'
 import { ZROUTER } from '../src/lib/swap'
 import { App } from '../src/tui/App'
 import { ALICE, SCREEN_WAIT_MS, SLOW_TEST_MS, USDC, useTempHome, VITALIK } from './helpers'
-import { mockChain } from './mock-chain'
 import { mergeServer } from './merge-server'
+import { mockChain } from './mock-chain'
 import { startWallets, stopAll } from './portfolio-chains'
 
 // Every test here drives the app through a whole flow.
@@ -35,11 +37,11 @@ async function renderApp(columns = 100, extra: Parameters<typeof mockChain>[0] =
 }
 
 /** Renders the app, with ways to press keys and read the screen. */
-async function drive(columns: number, stop: () => unknown = () => {}) {
+async function drive(columns: number, stop: () => unknown = () => {}, rows = 50) {
   const instance = render(<App />)
   // ink-testing-library reports no rows, which makes Ink fall back to the real terminal's size.
   Object.defineProperty(instance.stdout, 'columns', { value: columns, configurable: true })
-  Object.defineProperty(instance.stdout, 'rows', { value: 50, configurable: true })
+  Object.defineProperty(instance.stdout, 'rows', { value: rows, configurable: true })
   instance.stdout.emit('resize')
   await tick()
   const frame = () => stripVTControlCharacters(instance.lastFrame() ?? '')
@@ -160,6 +162,62 @@ describe('ETH price in the app', () => {
       await app.done()
     }
   })
+})
+
+test('every page fits an 80 by 24 terminal, with an account and long lists', async () => {
+  // Twelve tokens held, each with an unlimited approval, and one that doesn't answer.
+  const held = CHECKED_TOKENS.filter((t) => t.chainId === 1).slice(0, 13)
+  const tokens = Object.fromEntries(held.map((t, i) => [t.address, { name: t.name, symbol: t.symbol, decimals: t.decimals, balances: { [VITALIK]: 10n ** 18n }, allowances: { [`${VITALIK}:${ZROUTER}`]: maxUint256 }, broken: i === 12 }]))
+  const chain = mockChain({ balances: { [VITALIK]: parseEther('10') }, tokens })
+  await setRpc('ethereum', chain.url)
+  await setAccount(VITALIK)
+  for (let i = 0; i < 9; i++) await addContact({ name: `Contact ${i}`, address: `0x${String(i + 1).repeat(40)}`, tags: ['friends'], note: 'A note' })
+  const app = await drive(80, () => chain.stop(), 24)
+  const tall: string[] = []
+  const check = (where: string) => {
+    const lines = app.frame().split('\n').length
+    if (lines > 24 || !app.frame().includes('ETHmetal')) tall.push(`${where}: ${lines} rows\n${app.frame()}`)
+  }
+  const visit = async (page: string, shows: string, ...keys: string[]) => {
+    // Escape first: a form's text field would take the digit.
+    await app.press(ESC, page, ...keys)
+    await app.waitFor(shows)
+    if (shows === '↓') await app.press('j', 'j', 'j', 'j', 'j')
+    check(`page ${page} ${keys.length ? 'second' : 'first'} panel`)
+  }
+  try {
+    await visit('2', 'View-only, like the web app')
+    await visit('2', '↓', TAB)
+    await visit('3', 'Batch send')
+    await visit('4', 'Slippage')
+    await visit('5', '↓')
+    await visit('5', 'Revoke by address', TAB)
+    await visit('6', '↓')
+    await visit('8', 'Default chain')
+    await visit('8', 'RPC', TAB)
+    expect(tall).toEqual([])
+  } finally {
+    await app.done()
+  }
+})
+
+test('a proof takes the place of the facts on a short terminal, so the page still fits', async () => {
+  const server = mergeServer()
+  await setRpc('ethereum', server.url)
+  const app = await drive(80, server.stop, 24)
+  try {
+    await app.press('7', '\u001B[C')
+    await app.waitFor('$1,597.51 for 1 ETH')
+    await app.press('p')
+    await app.waitFor("Proven from the block's state root")
+    expect(app.frame()).toContain('ETHmetal')
+    expect(app.frame()).not.toContain('Contract:')
+    expect(app.frame().split('\n').length).toBeLessThanOrEqual(24)
+    await app.press('p')
+    await app.waitFor('Contract:')
+  } finally {
+    await app.done()
+  }
 })
 
 describe('the app', () => {

@@ -8,7 +8,7 @@ import { getHoldings } from '../lib/holdings'
 import { readTextInput } from '../lib/input'
 import { buildNftSend, buildSend, MESSAGE_MAX_BYTES } from '../lib/send'
 import { addCustomNft, addCustomToken, checkAddress, customNfts, customTokens, removeCustomNft, removeCustomToken } from '../lib/tokens'
-import { balanceLines, batchLines, parseErrorLines } from './format'
+import { balanceLines, batchLines, parseErrorLines } from '../lib/text'
 import { ask, askFile, choose, type MenuState, needAccount, p, run, search, validator, yes } from './kit'
 import { showPlan } from './plan'
 

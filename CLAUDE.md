@@ -27,7 +27,8 @@ Use Bun only. Never run Node, npm or npx.
 - **No floating point in an amount or a value.** Use `src/lib/money.ts`: bigints, and prices as digits and a scale.
 - **Servers** (`src/lib/servers.ts`, `rpc-transport.ts`): your own alone, or rpc.zxstim.com and then the public ones. The transport batches requests, checks each server's chain, and moves to the next on failure. Errors and screens name a server's host, never its URL.
 - **Clean outside text.** Names and symbols from contracts and other servers go through `plainText()` (`src/lib/plain-text.ts`).
-- **Sentences for people, fields for agents.** A command's run is `explained(() => said(fields, text))` (`src/commands/explain.ts`). Text shared by the three modes lives in `src/lib`.
+- **Sentences for people, fields for agents.** Every command's run is `explained(() => said(fields, text))` (`src/commands/explain.ts`). Text shared by the three modes lives in `src/lib` (`text.ts`, `portfolio-text.ts`, `eth-price-text.ts`).
+- **ETH's price** (`src/lib/eth-price/`, `eth-price-lookup.ts`) comes from Uniswap's pools at a block, with a Merkle proof on demand. The engine is ported from ethmetal-web-app, with its fixtures: change it there too.
 - **No indexer.** Index Supply, which the web app used for SQL queries and approval discovery, is gone. Approvals are found on-chain (`src/lib/approvals.ts`): listed and added tokens and collections against the known spenders (zRouter, BatchDistributor, Permit2) plus any `--spender`; any other pair is revoked by naming it.
 - **The ETHmetal API is optional** (`settings api`, or `ETHMETAL_API_URL`): aggregator swap routes (`POST /swapagg/{chain}`) and USD prices (`GET /prices/{chain}`). Without it, swaps quote through zFi only and values are null. Tests never reach a real API or RPC: `useTempHome` points them at a closed port.
 - **Storage is one SQLite database,** `~/.ethmetal/ethmetal.db` (`src/lib/store.ts`): JSON documents shaped like the web app's localStorage keys, each checked against a zod schema on read. Dev builds use `~/.ethmetal-dev`; `ETHMETAL_HOME` overrides both. Every read-then-write goes in one `transact()` or `updateDoc()`, whose function is synchronous: do network calls first. A schema change is a new step at the end of `MIGRATIONS`; never edit one that has shipped.
@@ -50,7 +51,8 @@ Use Bun only. Never run Node, npm or npx.
 | Logic in `src/lib/`; layers don't call the RPC | `no-restricted-imports` per layer in `.oxlintrc.json` |
 | Works on Linux, macOS and Windows | CI runs on all three (`.github/workflows/ci.yml`) |
 | Never prompt without a terminal | Every test runs without one (`useTempHome`) |
-| Top-level commands in `SECTIONS` | `test/cli.test.ts` |
+| Top-level commands in `SECTIONS`; a description for every option | `test/cli.test.ts` |
+| Every command answers in sentences | `test/explain.test.ts` |
 | Expected failures are `AppError`s with a stable code | The `AppErrorCode` union |
 | Plans simulate and fail early | `test/plans.test.ts` against `test/mock-chain.ts` |
 | Read-then-write in one `transact()`; migrations only appended | Judgment |

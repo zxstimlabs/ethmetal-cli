@@ -1,7 +1,7 @@
 import { chains } from '../lib/chains'
 import { buildSwap, getSwapQuote, slippageToBps } from '../lib/swap'
 import { NATIVE_ADDRESS } from '../lib/tokens'
-import { quoteLines } from './format'
+import { quoteLines } from '../lib/text'
 import { checkAmount } from './funds'
 import { ask, choose, type MenuState, needAccount, p, run, yes } from './kit'
 import { showPlan } from './plan'

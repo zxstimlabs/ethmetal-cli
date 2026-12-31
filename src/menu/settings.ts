@@ -3,7 +3,7 @@ import { type ChainName, chainNames, chains } from '../lib/chains'
 import { addContact, checkContactName, loadContacts, removeContact, searchContacts } from '../lib/contacts'
 import { hostOf } from '../lib/progress'
 import { apiUrl, type InteractiveMode, listRpcs, loadSettings, publicServersText, resetRpc, setApiUrl, setDefaultChain, setInteractiveMode, setPublicServersOn, setRpc, setTokenPricesOn, tokenPricesText, validateUrl } from '../lib/settings'
-import { contactLines } from './format'
+import { contactLines } from '../lib/text'
 import { ask, choose, type MenuState, p, run, validator, yes } from './kit'
 
 const checkUrl = (v: string) => validateUrl(v) ?? undefined

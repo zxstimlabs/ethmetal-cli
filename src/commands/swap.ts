@@ -1,6 +1,8 @@
 import { type Cli, z } from 'incur'
 import { buildSwap, getSwapQuote } from '../lib/swap'
-import { chainFrom, chainOption, fromOption, PLAN_HINT, planOptions, planShape, readOnly, rpcOption, tokenSchema } from './shared'
+import { planText, quoteLines } from '../lib/text'
+import { explained, said, shellWord } from './explain'
+import { chainFrom, chainOption, fromOption, onChain, PLAN_HINT, planOptions, planShape, readOnly, rpcOption, tokenSchema } from './shared'
 
 const routeSchema = z.object({
   aggregator: z.string().describe('zFi, or the aggregator (kyberswap, oneInch…)'),
@@ -43,8 +45,12 @@ export function registerSwapCommands(cli: Cli.Cli) {
     mcp: readOnly,
     output: quoteSchema,
     examples: [{ args: { amount: '1', tokenIn: 'ETH', tokenOut: 'USDC' } }],
-    run: ({ args, options }) =>
-      getSwapQuote({ chain: chainFrom(options.chain), from: options.from, tokenIn: args.tokenIn, tokenOut: args.tokenOut, amount: args.amount, slippage: options.slippage, rpcUrl: options.rpc }),
+    run: explained(async ({ args, options }) => {
+      const chain = chainFrom(options.chain)
+      const quote = await getSwapQuote({ chain, from: options.from, tokenIn: args.tokenIn, tokenOut: args.tokenOut, amount: args.amount, slippage: options.slippage, rpcUrl: options.rpc })
+      const same = `${options.slippage ? ` --slippage ${options.slippage}` : ''}${options.from ? ` --from ${shellWord(options.from)}` : ''}${onChain(chain)}`
+      return said(quote, { text: quoteLines(quote).join('\n'), next: [{ command: `swap ${args.amount} ${shellWord(args.tokenIn)} ${shellWord(args.tokenOut)}${same}`, description: 'build it through the best route, unsigned' }] })
+    }),
   })
 
   cli.command('swap', {
@@ -63,8 +69,8 @@ export function registerSwapCommands(cli: Cli.Cli) {
       { args: { amount: '0.5', tokenIn: 'ETH', tokenOut: 'DAI' }, options: { route: 'zFi', slippage: '0.3' }, description: 'Through zFi, 0.3% slippage' },
     ],
     hint: PLAN_HINT,
-    run: ({ args, options }) =>
-      buildSwap({
+    run: explained(async ({ args, options }) => {
+      const plan = await buildSwap({
         chain: chainFrom(options.chain),
         from: options.from,
         tokenIn: args.tokenIn,
@@ -75,6 +81,8 @@ export function registerSwapCommands(cli: Cli.Cli) {
         approveMax: options.approveMax,
         rpcUrl: options.rpc,
         estimateGas: options.estimate,
-      }),
+      })
+      return said(plan, planText(plan))
+    }),
   })
 }

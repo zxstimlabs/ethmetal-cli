@@ -6,7 +6,7 @@ import type { ChainName } from '../lib/chains'
 import { withProgress } from '../lib/progress'
 import { defaultChain } from '../lib/settings'
 import { errorText } from '../tui/util'
-import { wrapWords } from './format'
+import { wrapWords } from '../lib/text'
 
 // The building blocks of menu mode: prompts that go back on esc, a spinner
 // that shows the lib's progress messages, and the state every menu sees.
